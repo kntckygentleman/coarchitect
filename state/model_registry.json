@@ -1,0 +1,92 @@
+{
+  "schema_version": 2,
+  "updated_at": "2026-12-05",
+  "slots": {
+    "slot_0_mechanical": {
+      "default": "gemini-4-hydrogen-low",
+      "allowed": [
+        "gemini-4-hydrogen-low",
+        "haiku",
+        "claude-haiku"
+      ],
+      "api_model": "gemini-4-hydrogen",
+      "role": "Fast mechanical utility, comms triage summaries, deterministic CLI scripts, and Round 2+ diff checks"
+    },
+    "slot_1_workhorse": {
+      "default": "gemini-4-hydrogen-medium",
+      "allowed": [
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-xhigh",
+        "sonnet",
+        "claude-sonnet"
+      ],
+      "api_model": "gemini-4-hydrogen",
+      "role": "Daily interactive engineering, domain drafting, and Round 1 /iterate or /council panels"
+    },
+    "slot_2_engineer": {
+      "default": "gemini-4-neon-high",
+      "allowed": [
+        "gemini-4-neon-low",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh",
+        "gemini-pro-orchestrator-neon"
+      ],
+      "api_model": "gemini-4-neon",
+      "role": "Multi-file engineering refactors and two-phase planner/executor runs"
+    },
+    "slot_3_architect": {
+      "default": "gemini-4-carbon-high",
+      "allowed": [
+        "gemini-4-carbon-low",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-high",
+        "gemini-pro-orchestrator",
+        "opus",
+        "claude-opus"
+      ],
+      "api_model": "gemini-4-carbon",
+      "role": "High-stakes security boundaries, architecture audits, and explicit --deep runs"
+    },
+    "slot_qc_independent": {
+      "default": "claude-opus-5-5-high",
+      "allowed": [
+        "claude-sonnet-5-5-low",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-high",
+        "claude-opus-5-5-low",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-high"
+      ],
+      "pinned_family": "claude",
+      "ring": 1,
+      "role": "Independent external model pool for cross-family verification and quota failover"
+    }
+  },
+  "auto_inherit_slots": [
+    "slot_0_mechanical",
+    "slot_1_workhorse",
+    "slot_2_engineer"
+  ],
+  "worker_inherit_slots": [
+    "slot_0_mechanical",
+    "slot_1_workhorse"
+  ],
+  "explicit_flag_inherit_slots": [
+    "slot_3_architect"
+  ],
+  "runtime_model_aliases": {
+    "gemini-flash-worker-agy": "slot_1_workhorse"
+  },
+  "banned_legacy_patterns": [
+    "flash",
+    "flash_lite",
+    "pro",
+    "gemini-3.8-*",
+    "gemini-2.*",
+    "gemini-1.*",
+    "gemini-4-argon-*",
+    "gemini-pro-orchestrator-argon"
+  ]
+}

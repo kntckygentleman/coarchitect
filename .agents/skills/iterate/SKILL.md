@@ -1,0 +1,21 @@
+---
+name: iterate
+description: Run clean-room Evaluate -> Plan -> Stage-Execute rounds inside an isolated staging sandbox with anonymized 1-to-2 function critic panels and automatic consensus halt.
+---
+
+# Clean-Room Staging Iteration (`/iterate`)
+
+Test and refine changes inside an isolated copy before touching live workspace files or pushing to Git remotes.
+
+## Plain-English Mechanism
+
+When refining sensitive code, docs, or operational rules, editing live files during back-and-forth reviews risks half-finished breaks. This workflow copies your target files into an isolated temporary staging tree, runs anonymized reviewer panels against the staged copy, merges accepted edits into the staging tree, and leaves your live repository untouched until you review the final diff and explicitly submit.
+
+## Stage Lifecycle Commands
+
+1. Initialize an isolated sandbox (`python3 .agents/skills/iterate/scripts/iterate_stage.py init --stage-dir "<artifact_dir>/scratch/iterate_stage" --source "<path>" --reset`) to snapshot files at `current_round: 0` and build sharded context bundles under 100 KB each.
+2. Inspect staging status (`python3 .agents/skills/iterate/scripts/iterate_stage.py status --stage-dir "<artifact_dir>/scratch/iterate_stage"`) to confirm shard paths and round state.
+3. Dispatch Round 1 critics (`invoke_subagent` with `TypeName: "research"`, `Model: "inherit"` from a `slot_1_workhorse` or `slot_2_engineer` parent, never `flash`, `flash_lite`, or `pro`) pointed exclusively at the staged copy using the 7 Council seats or the matching 3-seat domain panel in `references/critic_panels.md`.
+4. For Round 2 and later diffs, run `[ROUND_2_DIFF]` verification using `slot_0_mechanical` workers over exact staged diffs rather than re-reading unchanged shards.
+5. Record each round via `python3 .agents/skills/iterate/scripts/iterate_stage.py snapshot-round --stage-dir "<artifact_dir>/scratch/iterate_stage" --converged-seats <C> --panel-size <P> --hard-defects <D> --summary "..."`. If consensus holds cleanly or delta is zero with zero hard defects, halt early as converged.
+6. Apply reviewed staged edits back to the live repository only after explicit operator confirmation (`python3 .agents/skills/iterate/scripts/iterate_stage.py apply --stage-dir "<artifact_dir>/scratch/iterate_stage" --target origin`).

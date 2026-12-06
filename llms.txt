@@ -1,0 +1,22 @@
+# Co-Architect
+> Deterministic AI governance kernel, pre-tool security locks, token-frugal slot routing, and cross-IDE scaffolding for business operations.
+
+## Entry & Documentation
+- [README.md](README.md): Executive overview, plain-English safety mechanisms, quickstart, and test suite instructions.
+- [docs/ARCHITECTURE_AND_ECONOMICS.md](docs/ARCHITECTURE_AND_ECONOMICS.md): Four-layer kernel vs persona architecture, context multiplication math, and slot-based routing.
+- [docs/PORTABILITY_AND_SSOT.md](docs/PORTABILITY_AND_SSOT.md): Cross-IDE installers (Antigravity, Claude Code, Cursor, Codex) and Single Source of Truth adapters.
+- [FRAMEWORK_CHANGELOG.md](FRAMEWORK_CHANGELOG.md): Version history and exported architecture decision records.
+
+## Core Runtime & Skills
+- [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, and state hydration.
+- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, taint, outbound lock, and anti-slop kernel.
+- [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, epistemic manifest, and harness auditor.
+- [engine/reference_gates.py](engine/reference_gates.py): Executable quant slippage, out-of-sample split, brand compartment, and recency gates.
+- [.agents/skills/iterate/SKILL.md](.agents/skills/iterate/SKILL.md): Clean-room sandbox iteration workflow.
+- [.agents/skills/council/SKILL.md](.agents/skills/council/SKILL.md): Seven-seat anonymized blind review panel.
+
+## Executive Blueprints
+- [blueprints/01_executive_chief_of_staff.md](blueprints/01_executive_chief_of_staff.md): Inbox quarantine, two-step outbound approval, and shared calendar locks.
+- [blueprints/02_quant_risk_and_paper_quarantine.md](blueprints/02_quant_risk_and_paper_quarantine.md): Out-of-sample validation, slippage floors, and hypothesis graveyard.
+- [blueprints/03_multi_brand_compartment_firewall.md](blueprints/03_multi_brand_compartment_firewall.md): Brand boundary wall, schema validation, and single-campaign cap.
+- [blueprints/04_evidence_recency_and_compliance.md](blueprints/04_evidence_recency_and_compliance.md): Rolling expiration cutoffs and audit verification.
