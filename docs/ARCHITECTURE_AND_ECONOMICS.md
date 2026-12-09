@@ -10,7 +10,7 @@ Long coding and operations sessions multiply every instruction stored at startup
 
 | Layer | Responsibility | Runtime Cost |
 | :--- | :--- | :--- |
-| Layer 1: Python Hook Kernel | Pre-tool inspection (`<35 ms`), credential protection, `CaMeL` taint lock, `OCC` read requirements, `RPL-xxxxxx` outbound blocks, and markdown slop linting | Deterministic, `$0` tokens |
+| Layer 1: Python Hook Kernel | Pre-tool inspection (`<35 ms`), credential protection, `CaMeL` taint lock, `OCC` read requirements, `RPL-xxxxxx` outbound blocks, AST test-integrity locks, and markdown slop linting | Deterministic, `$0` tokens |
 | Layer 2: Slot-Based Model Routing | Routes heavy parsing to fast `slot_0_mechanical` digest workers (`<= 200` words) while holding `slot_1` through `slot_3` clean for engineering decisions | Scales cost by complexity |
 | Layer 3: Cross-IDE & SSOT Wiring | Normalizes Antigravity, Claude Code (`exit 2`), Cursor, Codex, and local Git hooks onto one shared kernel plus selectable `ssot/` storage | Portable across IDEs |
 | Layer 4: Cognitive Calibration & `/council` | Optional counterweight posture (`--calibrate`) and anonymized 7-seat clean-room review panels to challenge assumptions without flatteries | On-demand high-stakes check |
@@ -32,3 +32,7 @@ Every byte loaded in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or always-active `.a
 ## Hash-Chained Audit Log and State Caps
 
 Operational ledgers (`state/active_sprint.md`, `state/epistemic_manifest.json`) stay fast through hard size limits enforced on edit (`100` lines, `8,000` bytes). Meanwhile, `.agents/scripts/audit_log.py` chains every logged entry to the preceding SHA-256 hash under an exclusive file lock (`fcntl.flock` on POSIX, `msvcrt.locking` on Windows), supports deterministic token metrics (`audit_log.py tokens`), and audits harness wiring continuously (`audit_log.py harness-audit --check`).
+
+## Persistent Anti-Wireheading
+
+Every deterministic check above relies on tests that fail when a control breaks. Without enforcement on test edits themselves, models under failure pressure skip cases, drop assertions, mock core gates, or insert test-runner shortcuts into production code. `.agents/scripts/anti_wirehead.py` closes that gap across two timescales: `PreToolUse` and Git `pre-commit` enforce an AST test linter, monotonic assertion ratchet, shell deletion block, and production backdoor scanner on every edit, while `audit_log.py anti-wirehead --mutate --check` and `.github/workflows/anti-wirehead.yml` run sandboxed weekly AST mutation sweeps requiring 100% critical mutant kill rates.

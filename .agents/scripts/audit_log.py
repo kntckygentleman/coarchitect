@@ -48,6 +48,7 @@ from core_hooks import (  # noqa: E402
     resolve_workspace_root,
 )
 from workspace_hooks import load_workspace_config  # noqa: E402
+import anti_wirehead  # noqa: E402
 
 WORKSPACE_ROOT = resolve_workspace_root(__file__)
 
@@ -432,6 +433,7 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
     scripts_ok = True
     for rel_py in (
         ".agents/scripts/core_hooks.py",
+        ".agents/scripts/anti_wirehead.py",
         ".agents/scripts/fast_read_guard.py",
         ".agents/scripts/workspace_hooks.py",
         ".agents/scripts/global_fallback_hooks.py",
@@ -493,6 +495,18 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
                 violations.append(f"{rel}: {b_err}")
     checks["markdown_anti_slop"] = voice_ok
 
+    aw_ok = True
+    try:
+        aw_rep = anti_wirehead.audit_repository(ws_dir, mutate=False, days=7)
+        if aw_rep["static_violation_count"] > 0 or aw_rep["ratchet_violation_count"] > 0:
+            aw_ok = False
+            for it in aw_rep.get("static_violations", [])[:3] + aw_rep.get("ratchet_violations", [])[:3]:
+                violations.append(f"anti-wirehead {it['file']}:{it['line']} ({it['rule']})")
+    except Exception as exc:
+        aw_ok = False
+        violations.append(f"anti-wirehead check error: {exc}")
+    checks["anti_wirehead_static"] = aw_ok
+
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     payload = {
         "status": "PASS" if not violations else "FAIL",
@@ -511,6 +525,46 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
             for v in violations:
                 print(f"- {v}")
     if getattr(args, "check", False) and violations:
+        return 1
+    return 0
+
+
+def cmd_anti_wirehead(args: argparse.Namespace) -> int:
+    """Run static AST test/backdoor checks, HEAD ratchet checks, and optional sandboxed mutation audit."""
+    cfg = load_workspace_config(WORKSPACE_ROOT)
+    rep = anti_wirehead.audit_repository(
+        WORKSPACE_ROOT,
+        mutate=bool(getattr(args, "mutate", False)),
+        max_mutants=int(getattr(args, "max_mutants", 24)),
+        days=int(getattr(args, "days", 7)),
+    )
+    rep["evaluated_at"] = now_local(cfg.get("timezone")).isoformat(timespec="seconds")
+    mut = rep.get("mutation") or {}
+    summary: dict[str, Any] = {
+        "evaluated_at": rep["evaluated_at"],
+        "elapsed_ms": rep["elapsed_ms"],
+        "status": rep["status"],
+        "workspaces_audited": 1,
+        "static_violation_count": rep["static_violation_count"],
+        "ratchet_violation_count": rep["ratchet_violation_count"],
+        "mutants_tested": int(mut.get("mutants_tested") or 0),
+        "mutants_killed": int(mut.get("mutants_killed") or 0),
+        "total_survived": int(mut.get("mutants_tested") or 0) - int(mut.get("mutants_killed") or 0),
+        "critical_survived": int(mut.get("critical_survived") or 0),
+        "changed_test_files_window": rep["changed_test_files_count"],
+        "workspaces": [rep],
+    }
+    md_report = anti_wirehead.format_markdown_report(summary)
+    if getattr(args, "write_status", False):
+        state_dir = Path(WORKSPACE_ROOT) / "state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "anti_wirehead_status.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        (state_dir / "anti_wirehead_report.md").write_text(md_report, encoding="utf-8")
+    if getattr(args, "format", "markdown") == "json":
+        print(json.dumps(summary, indent=2))
+    else:
+        sys.stdout.write(md_report)
+    if getattr(args, "check", False) and summary["status"] != "PASS":
         return 1
     return 0
 
@@ -562,6 +616,14 @@ def build_parser() -> argparse.ArgumentParser:
     s_ha = sub.add_parser("harness-audit", help="Verify git, hook, script, and anti-slop health")
     s_ha.add_argument("--check", action="store_true")
     s_ha.add_argument("--format", choices=("markdown", "json"), default="markdown")
+
+    s_aw = sub.add_parser("anti-wirehead", help="Audit test integrity, HEAD ratchets, and AST mutants")
+    s_aw.add_argument("--mutate", action="store_true")
+    s_aw.add_argument("--max-mutants", type=int, default=24)
+    s_aw.add_argument("--days", type=int, default=7)
+    s_aw.add_argument("--write-status", action="store_true")
+    s_aw.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    s_aw.add_argument("--check", action="store_true")
     return p
 
 
@@ -578,6 +640,7 @@ def main() -> int:
         "epistemic": cmd_epistemic,
         "tokens": cmd_tokens,
         "harness-audit": cmd_harness_audit,
+        "anti-wirehead": cmd_anti_wirehead,
     }
     return dispatch[args.subcmd](args)
 

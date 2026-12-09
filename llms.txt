@@ -10,6 +10,7 @@
 ## Core Runtime & Skills
 - [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, and state hydration.
 - [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, taint, outbound lock, and anti-slop kernel.
+- [.agents/scripts/anti_wirehead.py](.agents/scripts/anti_wirehead.py): AST test linter, monotonic assertion ratchet, production backdoor scanner, and sandboxed mutation auditor.
 - [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, epistemic manifest, and harness auditor.
 - [engine/reference_gates.py](engine/reference_gates.py): Executable quant slippage, out-of-sample split, brand compartment, and recency gates.
 - [.agents/skills/iterate/SKILL.md](.agents/skills/iterate/SKILL.md): Clean-room sandbox iteration workflow.
@@ -20,3 +21,4 @@
 - [blueprints/02_quant_risk_and_paper_quarantine.md](blueprints/02_quant_risk_and_paper_quarantine.md): Out-of-sample validation, slippage floors, and hypothesis graveyard.
 - [blueprints/03_multi_brand_compartment_firewall.md](blueprints/03_multi_brand_compartment_firewall.md): Brand boundary wall, schema validation, and single-campaign cap.
 - [blueprints/04_evidence_recency_and_compliance.md](blueprints/04_evidence_recency_and_compliance.md): Rolling expiration cutoffs and audit verification.
+- [blueprints/05_persistent_anti_wireheading.md](blueprints/05_persistent_anti_wireheading.md): Edit-time test integrity locks and weekly sandboxed AST mutation CI.

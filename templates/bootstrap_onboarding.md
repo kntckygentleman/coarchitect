@@ -17,5 +17,5 @@ Replace `--platform` (`--ide` also works) with `claude`, `cursor`, `codex`, or `
 ## Post-Setup Verification
 
 1. Confirm all tests and fault-injection probes pass (`python3 -m unittest discover -s tests -v`).
-2. Verify hash-chained audit logs (`python3 .agents/scripts/audit_log.py verify`) and harness checks (`python3 .agents/scripts/audit_log.py harness-audit --check`).
+2. Verify hash-chained audit logs (`python3 .agents/scripts/audit_log.py verify`), harness checks (`python3 .agents/scripts/audit_log.py harness-audit --check`), and test-integrity checks (`python3 .agents/scripts/audit_log.py anti-wirehead --check`).
 3. Tool edits inside `state/*.md` refresh `.agents/rules/state-hydration.md` automatically via `PostToolUse`.

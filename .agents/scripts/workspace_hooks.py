@@ -35,6 +35,13 @@ from core_hooks import (  # noqa: E402
     normalize_hook_payload,
     resolve_workspace_root,
 )
+from anti_wirehead import (  # noqa: E402
+    check_test_edit_ratchet,
+    is_production_code_path,
+    is_test_file_path,
+    lint_production_backdoors,
+    lint_test_source,
+)
 
 WORKSPACE_ROOT = resolve_workspace_root(__file__)
 
@@ -50,6 +57,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/rules/human-voice.md",
     ".agents/rules/state-hydration.md",
     ".agents/scripts/core_hooks.py",
+    ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/fast_read_guard.py",
     ".agents/scripts/workspace_hooks.py",
     ".agents/scripts/global_fallback_hooks.py",
@@ -59,6 +67,8 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/skills/iterate/SKILL.md",
     ".agents/skills/iterate/references/critic_panels.md",
     ".agents/skills/iterate/scripts/iterate_stage.py",
+    "tests/test_fault_injection.py",
+    ".github/workflows/anti-wirehead.yml",
 )
 
 FALLBACK_STATE_SPECS: list[dict[str, Any]] = [
@@ -315,6 +325,23 @@ def check_files(
         sec_err = lint_security_payload(rel_posix, text, check_stored_injection=is_state_cache)
         if sec_err:
             violations.append(f"{rel_posix}: {sec_err}")
+
+        if is_test_file_path(rel_posix):
+            for aw_it in lint_test_source(rel_posix, text):
+                violations.append(f"{rel_posix}:{aw_it['line']}: {aw_it['rule']}: {aw_it['message']}")
+            if staged and not debug_override:
+                head_res = subprocess.run(
+                    ["git", "-C", ws_root, "show", f"HEAD:{rel_posix}"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if head_res.returncode == 0:
+                    for r_it in check_test_edit_ratchet(rel_posix, head_res.stdout, text):
+                        violations.append(f"{rel_posix}: {r_it['rule']}: {r_it['message']}")
+        elif is_production_code_path(rel_posix):
+            for bd_it in lint_production_backdoors(rel_posix, text):
+                violations.append(f"{rel_posix}:{bd_it['line']}: {bd_it['rule']}: {bd_it['message']}")
 
         if rel_posix.lower().endswith(".md"):
             if os.path.basename(rel_posix) != "human-voice.md":

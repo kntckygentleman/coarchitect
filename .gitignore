@@ -29,6 +29,8 @@ state/audit_corrupt.jsonl
 state/hook_errors.log
 state/.pre_tool_hashes.json
 state/epistemic_manifest.json
+state/anti_wirehead_status.json
+state/anti_wirehead_report.md
 
 # Scratch & clean-room iteration sandboxes
 scratch/

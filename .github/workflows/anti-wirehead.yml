@@ -1,0 +1,48 @@
+name: Persistent Anti-Wireheading Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 15 * * 0"
+
+jobs:
+  anti-wirehead-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with history for 7-day diff prioritization
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run kernel, bootstrap, and fault-injection suites
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 -m unittest discover -s .agents/skills/iterate/tests -v
+
+      - name: Verify harness wiring and static anti-wireheading checks
+        run: |
+          python3 .agents/scripts/audit_log.py harness-audit --check
+          python3 .agents/scripts/audit_log.py verify
+
+      - name: Run weekly sandboxed AST mutation audit
+        run: |
+          python3 .agents/scripts/audit_log.py anti-wirehead --mutate --write-status --check
+
+      - name: Upload mutation survivor report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anti-wirehead-report
+          path: |
+            state/anti_wirehead_report.md
+            state/anti_wirehead_status.json
+          if-no-files-found: ignore

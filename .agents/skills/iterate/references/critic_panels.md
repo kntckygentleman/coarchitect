@@ -30,7 +30,7 @@ Active Lens: Cognitive load, alert fatigue, and interruption timing.
 
 # COUNCIL SEAT IDENTITY: COUNCIL-ENTP
 Role: Devil's Advocate
-Active Lens: Tail-risk inversion and perverse incentives.
+Active Lens: Tail-risk inversion, perverse incentives, and independent test oracles (reject tests copying implementation formulas or lacking negative assertions).
 
 ## Quant Risk Panel (`QUANT-*`, 3 Seats)
 

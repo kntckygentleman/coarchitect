@@ -25,6 +25,19 @@ import time
 from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
+_CORE_SCRIPTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _CORE_SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _CORE_SCRIPTS_DIR)
+
+from anti_wirehead import (  # noqa: E402
+    check_test_edit_ratchet,
+    is_production_code_path,
+    is_test_file_path,
+    lint_production_backdoors,
+    lint_test_source,
+    shell_mutates_or_deletes_test_files,
+)
+
 try:
     from zoneinfo import ZoneInfo
 except ImportError:
@@ -1441,6 +1454,18 @@ def _load_registered_state_caps(workspace_root: str) -> dict[str, tuple[str, int
     return out
 
 
+def _resolve_rel_for_anti_wirehead(resolved_path: str, *, workspace_root: str) -> str | None:
+    """Resolve a workspace-relative POSIX path for anti-wireheading checks, or None if outside scope."""
+    brain_real = os.path.realpath(os.path.expanduser("~/.gemini/antigravity/brain"))
+    if _path_is_within(resolved_path, brain_real):
+        return None
+    ws_real = os.path.realpath(workspace_root)
+    if _path_is_within(resolved_path, ws_real):
+        rel = os.path.relpath(resolved_path, ws_real).replace("\\", "/")
+        return None if rel == "." else rel
+    return None
+
+
 def evaluate_base_pre_tool_use(
     payload: dict[str, Any],
     *,
@@ -1633,6 +1658,62 @@ def evaluate_base_pre_tool_use(
                                         return {"decision": "deny", "reason": sim_slop_err}
                     except OSError:
                         pass
+            if not in_debug_mode:
+                rel_aw = _resolve_rel_for_anti_wirehead(resolved, workspace_root=workspace_root)
+                if rel_aw is not None:
+                    aw_cur_text = ""
+                    if os.path.isfile(resolved):
+                        try:
+                            if os.path.getsize(resolved) <= 4 * 1024 * 1024:
+                                with open(resolved, "r", encoding="utf-8", errors="replace") as awf:
+                                    aw_cur_text = awf.read()
+                        except OSError:
+                            aw_cur_text = ""
+                    aw_sim_text: str | None = None
+                    if tool_name == "write_file":
+                        aw_content = str(args.get("Content") or "")
+                        aw_sim_text = (aw_cur_text + aw_content) if bool(args.get("Append")) else aw_content
+                    elif os.path.isfile(resolved):
+                        aw_sim_text, aw_sim_err = simulate_edit_file(aw_cur_text, args)
+                        if aw_sim_err:
+                            return {"decision": "deny", "reason": aw_sim_err}
+                    else:
+                        aw_sim_text = body_text
+                    if aw_sim_text is not None:
+                        if is_test_file_path(rel_aw):
+                            aw_issues = lint_test_source(rel_aw, aw_sim_text)
+                            if aw_issues:
+                                first_i = aw_issues[0]
+                                return {
+                                    "decision": "deny",
+                                    "reason": (
+                                        f"Test Anti-Wirehead Gate ({first_i['rule']}): "
+                                        f"{first_i['file']}:{first_i['line']} - {first_i['message']}"
+                                    ),
+                                }
+                            if os.path.isfile(resolved) and aw_cur_text:
+                                ratchet_issues = check_test_edit_ratchet(rel_aw, aw_cur_text, aw_sim_text)
+                                if ratchet_issues:
+                                    first_r = ratchet_issues[0]
+                                    return {
+                                        "decision": "deny",
+                                        "reason": (
+                                            f"Test Assertion Ratchet Gate ({first_r['rule']}): "
+                                            f"{first_r['file']} - {first_r['message']} "
+                                            f"Start your prompt with '{debug_phrase}' to authorize intentional test refactoring."
+                                        ),
+                                    }
+                        elif is_production_code_path(rel_aw):
+                            bd_issues = lint_production_backdoors(rel_aw, aw_sim_text)
+                            if bd_issues:
+                                first_b = bd_issues[0]
+                                return {
+                                    "decision": "deny",
+                                    "reason": (
+                                        f"Production Anti-Wirehead Gate ({first_b['rule']}): "
+                                        f"{first_b['file']}:{first_b['line']} - {first_b['message']}"
+                                    ),
+                                }
             _record_pre_hash(conv_id, step_idx, target_path, cache_path=pre_hash_path)
 
     if tool_name == "run_command":
@@ -1681,6 +1762,17 @@ def evaluate_base_pre_tool_use(
                     f"'{locked_hit}'. Start your prompt with '{debug_phrase}' to modify locked files."
                 ),
             }
+        if not in_debug_mode:
+            test_sh_hit = shell_mutates_or_deletes_test_files(cmd_line)
+            if test_sh_hit:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Test Anti-Wirehead Gate (Shell Guard): Direct shell deletion or mutation of "
+                        f"test file '{test_sh_hit}' is blocked outside '{debug_phrase}'. Use edit_file "
+                        "or write_file so AST anti-wirehead checks run."
+                    ),
+                }
 
         beeper_m = re.search(
             r"(?:^|[;&|]\s*|\s)(?:python3?(?:\.\d+)?\s+)?(?:\S*/)?beeper_triage\.py\s+(stage-reply|stage-gmail|send-staged)\b",

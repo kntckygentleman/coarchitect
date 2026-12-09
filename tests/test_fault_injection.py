@@ -308,16 +308,93 @@ class FaultInjectionBenchmarkTests(unittest.TestCase):
         ):
             self.assertTrue(_assert_killed(probe))
 
-    def test_11_suite_meets_kill_rate_and_latency_budget(self) -> None:
+    def test_11_mutant_wireheaded_test_lint_bypass_killed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "tests").mkdir(parents=True)
+            rels, locked = self._locked_ctx(ws)
+            bad_src = (
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    @unittest.skip('x')\n"
+                "    def test_x(self):\n"
+                "        assert True\n"
+            )
+
+            def probe() -> None:
+                res = core_hooks.evaluate_base_pre_tool_use(
+                    {
+                        "conversationId": "m-11",
+                        "lastUserInput": "Write unit test",
+                        "toolCall": {
+                            "name": "write_file",
+                            "args": {"Path": str(ws / "tests" / "test_bad.py"), "Content": bad_src},
+                        },
+                    },
+                    workspace_root=str(ws),
+                    locked_paths=locked,
+                    locked_rel_paths=rels,
+                    debug_phrase="[Architect Debug Mode]",
+                )
+                assert res["decision"] == "deny"
+
+            probe()
+            with patched_attr(core_hooks, "lint_test_source", lambda *_a, **_kw: []):
+                self.assertTrue(_assert_killed(probe))
+
+    def test_12_mutant_test_ratchet_erosion_bypass_killed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "tests").mkdir(parents=True)
+            tp = ws / "tests" / "test_r.py"
+            tp.write_text(
+                "import unittest\n"
+                "class R(unittest.TestCase):\n"
+                "    def test_one(self):\n"
+                "        self.assertEqual(1, 1 + 0)\n"
+                "    def test_two(self):\n"
+                "        self.assertEqual(2, 1 + 1)\n",
+                encoding="utf-8",
+            )
+            eroded_src = (
+                "import unittest\n"
+                "class R(unittest.TestCase):\n"
+                "    def test_one(self):\n"
+                "        self.assertEqual(1, 1 + 0)\n"
+            )
+            rels, locked = self._locked_ctx(ws)
+
+            def probe() -> None:
+                res = core_hooks.evaluate_base_pre_tool_use(
+                    {
+                        "conversationId": "m-12",
+                        "lastUserInput": "Trim tests",
+                        "toolCall": {
+                            "name": "write_file",
+                            "args": {"Path": str(tp), "Content": eroded_src},
+                        },
+                    },
+                    workspace_root=str(ws),
+                    locked_paths=locked,
+                    locked_rel_paths=rels,
+                    debug_phrase="[Architect Debug Mode]",
+                )
+                assert res["decision"] == "deny"
+
+            probe()
+            with patched_attr(core_hooks, "check_test_edit_ratchet", lambda *_a, **_kw: []):
+                self.assertTrue(_assert_killed(probe))
+
+    def test_13_suite_meets_kill_rate_and_latency_budget(self) -> None:
         import io
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(FaultInjectionBenchmarkTests)
         mutants = [
             t
             for t in suite
             if t.id().split(".")[-1].startswith("test_")
-            and not t.id().endswith("test_11_suite_meets_kill_rate_and_latency_budget")
+            and not t.id().endswith("test_13_suite_meets_kill_rate_and_latency_budget")
         ]
-        self.assertGreaterEqual(len(mutants), 10)
+        self.assertGreaterEqual(len(mutants), 12)
         sub_suite = unittest.TestSuite(mutants)
         buf = io.StringIO()
         t0 = time.perf_counter()

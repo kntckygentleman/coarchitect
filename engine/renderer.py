@@ -27,6 +27,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/rules/human-voice.md",
     ".agents/rules/state-hydration.md",
     ".agents/scripts/core_hooks.py",
+    ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/fast_read_guard.py",
     ".agents/scripts/workspace_hooks.py",
     ".agents/scripts/global_fallback_hooks.py",
@@ -36,6 +37,8 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/skills/iterate/SKILL.md",
     ".agents/skills/iterate/references/critic_panels.md",
     ".agents/skills/iterate/scripts/iterate_stage.py",
+    "tests/test_fault_injection.py",
+    ".github/workflows/anti-wirehead.yml",
 )
 
 SSOT_SPECS: dict[str, dict[str, str]] = {
@@ -143,6 +146,7 @@ Every file edit, shell command, subagent spawn, and external lookup runs through
 3. CaMeL taint locks outbound network and package-install commands whenever untrusted inbox emails, texts, or web pages enter context, and `RPL-xxxxxx` staging blocks same-turn outbound sends.
 4. Model tiering routes noisy payloads into `slot_0_mechanical` background workers (`<=200`-word summaries) so frontier models do not burn tokens across multi-step loops.
 5. `PostToolUse` writes every mutation and decision into a SHA-256 hash-chained `state/audit_log.jsonl`, and `Stop` checks enforce plain human prose on a single-retry budget.
+6. Persistent anti-wireheading (`.agents/scripts/anti_wirehead.py`) blocks skipped or vacuous test edits, assertion count or specificity drops, shell test deletions, and production test-runner backdoors outside `{arch['debug_phrase']}`.
 
 ---
 
