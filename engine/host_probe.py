@@ -138,7 +138,7 @@ def detect_host_environment(target_workspace: Path | None = None) -> dict[str, A
     home_dir = Path.home()
     agy_app_dir = home_dir / ".gemini" / "antigravity"
     agy_cfg_dir = home_dir / ".gemini" / "config"
-    kortex_detected = bool(shutil.which("kortex")) or (ws_root / ".agents" / "skills" / "beeper-sms-triage").is_dir()
+    kortex_detected = bool(shutil.which("kortex")) or (ws_root / ".agents" / "skills" / "outbound-comms-gate").is_dir()
 
     antigravity_detected = agy_app_dir.is_dir() or agy_cfg_dir.is_dir() or bool(shutil.which("agy"))
     detected_platforms: list[str] = []

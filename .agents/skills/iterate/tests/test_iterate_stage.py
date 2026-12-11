@@ -33,6 +33,21 @@ def _run_cli(argv: list[str]) -> tuple[int, str, str]:
     return code, out_buf.getvalue(), err_buf.getvalue()
 
 
+def _converge_stage(stage_dir: Path, summary: str = "Verified clean") -> None:
+    rc1, _, err1 = _run_cli(["snapshot-round", "--stage-dir", str(stage_dir), "--summary", "Stage edits"])
+    assert rc1 == 0, err1
+    rc2, out2, err2 = _run_cli([
+        "snapshot-round",
+        "--stage-dir",
+        str(stage_dir),
+        "--consensus-reached",
+        "--summary",
+        summary,
+    ])
+    assert rc2 == 0, err2
+    assert json.loads(out2)["converged"] is True
+
+
 class IterateStageTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -74,6 +89,7 @@ class IterateStageTests(unittest.TestCase):
         staged_skill_md = stage_dir / "current" / ".agents" / "skills" / "iterate" / "SKILL.md"
         self.assertTrue(staged_skill_md.is_file())
         staged_skill_md.write_text("# Skill Updated\nVerified prose.\n", encoding="utf-8")
+        _converge_stage(stage_dir)
 
         # Apply to external showcase repository root: must preserve .agents/skills/iterate/ subpath
         showcase_root = self.root / "showcase_repo"
@@ -111,6 +127,7 @@ class IterateStageTests(unittest.TestCase):
         }
         (stage_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         (stage_dir / "current" / "SKILL.md").write_text("# Legacy Scoped Update\n", encoding="utf-8")
+        _converge_stage(stage_dir)
 
         ext_repo = self.root / "ext_repo"
         ext_repo.mkdir()
@@ -172,6 +189,16 @@ class IterateStageTests(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn("--- baseline/.agents/skills/iterate/references/critic_panels.md", diff_out)
         self.assertIn("+++ /dev/null", diff_out)
+
+        # Converge clean before apply
+        rc_c, out_c, err_c = _run_cli([
+            "snapshot-round",
+            "--stage-dir", str(stage_dir),
+            "--consensus-reached",
+            "--summary", "Converged deletion",
+        ])
+        self.assertEqual(rc_c, 0, err_c)
+        self.assertTrue(json.loads(out_c)["converged"])
 
         # Apply to origin should remove shared critic_panels.md across all 6 workspaces + empty_marker.py in core-hub
         rc, apply_out, err = _run_cli(["apply", "--stage-dir", str(stage_dir), "--target", "origin"])
@@ -284,6 +311,7 @@ class IterateStageTests(unittest.TestCase):
         (
             stage_dir / "current" / "coarchitect" / ".agents" / "scripts" / "core_hooks.py"
         ).write_text("MODE = 'SHOWCASE_UPDATED'\n", encoding="utf-8")
+        _converge_stage(stage_dir)
 
         rc, out, err = _run_cli(["apply", "--stage-dir", str(stage_dir), "--target", str(self.eco_root)])
         self.assertEqual(rc, 0, err)
@@ -331,6 +359,106 @@ class IterateStageTests(unittest.TestCase):
         own_scripts = str(Path(iterate_stage.__file__).resolve().parents[3] / "scripts")
         self.assertIn(own_scripts, sys.path)
         self.assertEqual(sys.path[0], own_scripts)
+
+    def test_apply_requires_converged_vsa_receipt_and_supports_force_unreviewed(self) -> None:
+        stage_dir = self.root / "stage_vsa"
+        src_skill = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate"
+        rc, _, err = _run_cli(["init", "--stage-dir", str(stage_dir), "--source", str(src_skill), "--reset"])
+        self.assertEqual(rc, 0, err)
+
+        staged_skill = stage_dir / "current" / ".agents" / "skills" / "iterate" / "SKILL.md"
+        staged_skill.write_text("# Unconverged Edit\n", encoding="utf-8")
+
+        rc_blk, _, err_blk = _run_cli(["apply", "--stage-dir", str(stage_dir), "--target", "origin"])
+        self.assertEqual(rc_blk, 2)
+        self.assertIn("CONVERGENCE GATE FAILED", err_blk)
+
+        _converge_stage(stage_dir)
+        # Post-convergence 1-byte tamper must fail with exit 2
+        staged_skill.write_text("# Unconverged Edit!\n", encoding="utf-8")
+        rc_tamper, _, err_tamper = _run_cli(["apply", "--stage-dir", str(stage_dir), "--target", "origin"])
+        self.assertEqual(rc_tamper, 2)
+        self.assertIn("ATTESTATION RECEIPT MISMATCH", err_tamper)
+
+        # --force-unreviewed applies and logs UNREVIEWED_APPLY_OVERRIDE to audit_log.jsonl
+        rc_ovr, out_ovr, err_ovr = _run_cli([
+            "apply",
+            "--stage-dir", str(stage_dir),
+            "--target", "origin",
+            "--force-unreviewed",
+        ])
+        self.assertEqual(rc_ovr, 0, err_ovr)
+        self.assertTrue(json.loads(out_ovr)["unreviewed_override"])
+        audit_p = self.eco_root / "core-hub" / "state" / "audit_log.jsonl"
+        self.assertTrue(audit_p.is_file())
+        self.assertIn("UNREVIEWED_APPLY_OVERRIDE", audit_p.read_text(encoding="utf-8"))
+
+    def test_apply_touched_file_cas_and_force_cas(self) -> None:
+        stage_dir = self.root / "stage_cas"
+        src_skill = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate"
+        rc, _, err = _run_cli(["init", "--stage-dir", str(stage_dir), "--source", str(src_skill), "--reset"])
+        self.assertEqual(rc, 0, err)
+
+        staged_skill = stage_dir / "current" / ".agents" / "skills" / "iterate" / "SKILL.md"
+        staged_skill.write_text("# Staged Update\n", encoding="utf-8")
+        _converge_stage(stage_dir)
+
+        # Untouched live file edit must NOT cause a false conflict
+        untouched_live = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate" / "references" / "critic_panels.md"
+        untouched_live.write_text("# Concurrent Untouched Edit\n", encoding="utf-8")
+
+        # Touched live file edit MUST block apply until --force-cas
+        touched_live = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate" / "SKILL.md"
+        touched_live.write_text("# Concurrent Touched Edit\n", encoding="utf-8")
+
+        rc_cas, _, err_cas = _run_cli(["apply", "--stage-dir", str(stage_dir), "--target", "origin"])
+        self.assertEqual(rc_cas, 2)
+        self.assertIn("DESTINATION CAS CONFLICT", err_cas)
+
+        rc_fcas, out_fcas, err_fcas = _run_cli([
+            "apply",
+            "--stage-dir", str(stage_dir),
+            "--target", "origin",
+            "--force-cas",
+        ])
+        self.assertEqual(rc_fcas, 0, err_fcas)
+        self.assertEqual(json.loads(out_fcas)["status"], "APPLIED")
+        self.assertEqual(touched_live.read_text(encoding="utf-8"), "# Staged Update\n")
+        self.assertEqual(untouched_live.read_text(encoding="utf-8"), "# Concurrent Untouched Edit\n")
+        audit_txt = (self.eco_root / "core-hub" / "state" / "audit_log.jsonl").read_text(encoding="utf-8")
+        self.assertIn("CAS_OVERRIDE", audit_txt)
+
+    def test_apply_pending_bundle_recovery_on_interrupt(self) -> None:
+        stage_dir = self.root / "stage_rec"
+        src_skill = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate"
+        rc, _, err = _run_cli(["init", "--stage-dir", str(stage_dir), "--source", str(src_skill), "--reset"])
+        self.assertEqual(rc, 0, err)
+
+        staged_skill = stage_dir / "current" / ".agents" / "skills" / "iterate" / "SKILL.md"
+        staged_skill.write_text("# Interrupted Update\n", encoding="utf-8")
+        _converge_stage(stage_dir)
+
+        live_skill = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate" / "SKILL.md"
+        orig_bytes = live_skill.read_bytes()
+
+        state_dir = self.eco_root / "core-hub" / "state"
+        real_promote = iterate_stage.provenance_gate.transactional_promote_tree
+
+        def _fail_mid_apply(*args, **kwargs):
+            def _boom(idx: int, dst: Path) -> None:
+                if idx == 0:
+                    raise OSError("Simulated mid-apply write failure")
+            kwargs["on_file_applied"] = _boom
+            return real_promote(*args, **kwargs)
+
+        with mock.patch.object(iterate_stage.provenance_gate, "transactional_promote_tree", side_effect=_fail_mid_apply):
+            with self.assertRaises(OSError):
+                _run_cli(["apply", "--stage-dir", str(stage_dir), "--target", "origin"])
+
+        # Immediate rollback restored original bytes across touched files
+        self.assertEqual(live_skill.read_bytes(), orig_bytes)
+        audit_lines = (state_dir / "audit_log.jsonl").read_text(encoding="utf-8")
+        self.assertIn("PROMOTE_ROLLBACK", audit_lines)
 
 
 if __name__ == "__main__":

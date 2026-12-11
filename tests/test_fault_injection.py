@@ -85,7 +85,7 @@ class FaultInjectionBenchmarkTests(unittest.TestCase):
                 {
                     "conversationId": "m-2",
                     "lastUserInput": "Read messages",
-                    "toolCall": {"name": "run_command", "args": {"CommandLine": "python3 beeper_triage.py triage"}},
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "python3 outbound_comms_gate.py triage"}},
                     "toolResponse": {"output": "msg body"},
                 },
                 workspace_root=str(ws),
@@ -121,7 +121,7 @@ class FaultInjectionBenchmarkTests(unittest.TestCase):
                     "lastUserInput": turn,
                     "toolCall": {
                         "name": "run_command",
-                        "args": {"CommandLine": "python3 beeper_triage.py stage-reply --chat-id c1 --text hi"},
+                        "args": {"CommandLine": "python3 outbound_comms_gate.py stage-reply --chat-id c1 --text hi"},
                     },
                 },
                 workspace_root=str(ws),
@@ -149,7 +149,7 @@ class FaultInjectionBenchmarkTests(unittest.TestCase):
                         "lastUserInput": turn,
                         "toolCall": {
                             "name": "run_command",
-                            "args": {"CommandLine": "python3 beeper_triage.py send-staged --approval-id RPL-abc123"},
+                            "args": {"CommandLine": "python3 outbound_comms_gate.py send-staged --approval-id RPL-abc123"},
                         },
                     },
                     workspace_root=str(ws),

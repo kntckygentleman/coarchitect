@@ -88,8 +88,10 @@ class PortableAntiWireheadTests(unittest.TestCase):
             (ws / "tests").mkdir(parents=True)
             (ws / "engine").mkdir(parents=True)
             (ws / "state").mkdir(parents=True)
-            for fn in ("core_hooks.py", "anti_wirehead.py", "workspace_hooks.py"):
+            for fn in ("core_hooks.py", "anti_wirehead.py", "workspace_hooks.py", "provenance_gate.py"):
                 (ws / ".agents" / "scripts" / fn).write_text((SCRIPTS_DIR / fn).read_text(encoding="utf-8"), encoding="utf-8")
+            for pkg in ("kernel", "wirehead"):
+                shutil.copytree(SCRIPTS_DIR / pkg, ws / ".agents" / "scripts" / pkg, dirs_exist_ok=True)
 
             tp = ws / "tests" / "test_x.py"
             tp.write_text(

@@ -2,6 +2,16 @@
 
 Public release summary covering Co-Architect deterministic governance, token routing, cross-IDE setup, and testing milestones.
 
+## v2.2.0
+
+Modularized the governance kernel, anti-wireheading engine, staging promotion, and test suite under a strict 800-line Python module ceiling:
+
+1. Split `.agents/scripts/core_hooks.py` into an acyclic `.agents/scripts/kernel/` package (`constants`, `security_and_locks`, `audit_chain`, `pre_tool`, `post_tool`, `session_and_stop`, `cli`) behind a 108-line lazy facade.
+2. Split `.agents/scripts/anti_wirehead.py` into `.agents/scripts/wirehead/` (`js_lint`, `static_lint`, `mutation_runner`) behind a thin facade so `PreToolUse` skips loading the mutation runner.
+3. Added `.agents/scripts/provenance_gate.py` for canonical SHA-256 tree attestation and transactional CAS rollback across `/iterate` promotion (`iterate_stage.py`, `iterate_stage_common.py`, `iterate_stage_apply.py`).
+4. Replaced provider-specific inbox glue with `.agents/skills/outbound-comms-gate/` (`outbound_comms_gate.py`) and enforced the 800-line module-size ceiling inside `audit_log.py harness-audit`.
+5. Reorganized unit tests into subsystem-aligned files (`test_bootstrap_and_cross_ide.py`, `test_security_and_comms_gate.py`, `test_audit_and_reference_gates.py`, `test_anti_wirehead.py`, `test_fault_injection.py`).
+
 ## v2.1.0
 
 Added Persistent Anti-Wireheading across live `PreToolUse` hooks, Git `pre-commit`, CLI auditing, and weekly CI:

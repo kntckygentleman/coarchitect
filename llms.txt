@@ -9,9 +9,11 @@
 
 ## Core Runtime & Skills
 - [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, and state hydration.
-- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, taint, outbound lock, and anti-slop kernel.
-- [.agents/scripts/anti_wirehead.py](.agents/scripts/anti_wirehead.py): AST test linter, monotonic assertion ratchet, production backdoor scanner, and sandboxed mutation auditor.
-- [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, epistemic manifest, and harness auditor.
+- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, taint, outbound lock, and anti-slop kernel facade backed by `.agents/scripts/kernel/`.
+- [.agents/scripts/anti_wirehead.py](.agents/scripts/anti_wirehead.py): AST test linter, monotonic assertion ratchet, production backdoor scanner, and sandboxed mutation auditor backed by `.agents/scripts/wirehead/`.
+- [.agents/scripts/provenance_gate.py](.agents/scripts/provenance_gate.py): Canonical SHA-256 tree attestation and atomic CAS promotion with rollback.
+- [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, epistemic manifest, 800-line ceiling, and harness auditor.
+- [.agents/skills/outbound-comms-gate/SKILL.md](.agents/skills/outbound-comms-gate/SKILL.md): Provider-agnostic inbox triage and two-step `RPL-xxxxxx` outbound confirmation gate.
 - [engine/reference_gates.py](engine/reference_gates.py): Executable quant slippage, out-of-sample split, brand compartment, and recency gates.
 - [.agents/skills/iterate/SKILL.md](.agents/skills/iterate/SKILL.md): Clean-room sandbox iteration workflow.
 - [.agents/skills/council/SKILL.md](.agents/skills/council/SKILL.md): Seven-seat anonymized blind review panel.

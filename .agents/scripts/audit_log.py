@@ -433,7 +433,20 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
     scripts_ok = True
     for rel_py in (
         ".agents/scripts/core_hooks.py",
+        ".agents/scripts/kernel/__init__.py",
+        ".agents/scripts/kernel/constants.py",
+        ".agents/scripts/kernel/security_and_locks.py",
+        ".agents/scripts/kernel/audit_chain.py",
+        ".agents/scripts/kernel/pre_tool.py",
+        ".agents/scripts/kernel/post_tool.py",
+        ".agents/scripts/kernel/session_and_stop.py",
+        ".agents/scripts/kernel/cli.py",
+        ".agents/scripts/provenance_gate.py",
         ".agents/scripts/anti_wirehead.py",
+        ".agents/scripts/wirehead/__init__.py",
+        ".agents/scripts/wirehead/js_lint.py",
+        ".agents/scripts/wirehead/static_lint.py",
+        ".agents/scripts/wirehead/mutation_runner.py",
         ".agents/scripts/fast_read_guard.py",
         ".agents/scripts/workspace_hooks.py",
         ".agents/scripts/global_fallback_hooks.py",
@@ -506,6 +519,27 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
         aw_ok = False
         violations.append(f"anti-wirehead check error: {exc}")
     checks["anti_wirehead_static"] = aw_ok
+
+    size_ok = True
+    max_py_lines = 800
+    allowlist: dict[str, int] = {}
+    skip_size_dirs = {".git", "__pycache__", ".venv", "venv", "env", "node_modules", "scratch"}
+    for root, dirs, files in os.walk(ws_dir):
+        dirs[:] = [d for d in sorted(dirs) if d not in skip_size_dirs]
+        for fn in sorted(files):
+            if not fn.endswith(".py"):
+                continue
+            fp = Path(root) / fn
+            rel = fp.relative_to(ws_dir).as_posix()
+            limit = int(allowlist.get(rel, max_py_lines))
+            try:
+                line_cnt = sum(1 for _ in fp.open("r", encoding="utf-8", errors="ignore"))
+            except OSError:
+                continue
+            if line_cnt > limit:
+                size_ok = False
+                violations.append(f"{rel}: {line_cnt} lines exceeds {limit}-line module ceiling")
+    checks["module_size_ceiling"] = size_ok
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     payload = {
