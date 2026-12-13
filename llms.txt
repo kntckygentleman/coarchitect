@@ -5,7 +5,7 @@
 - [README.md](README.md): Executive overview, plain-English safety mechanisms, quickstart, and test suite instructions.
 - [docs/ARCHITECTURE_AND_ECONOMICS.md](docs/ARCHITECTURE_AND_ECONOMICS.md): Four-layer kernel vs persona architecture, context multiplication math, and slot-based routing.
 - [docs/PORTABILITY_AND_SSOT.md](docs/PORTABILITY_AND_SSOT.md): Cross-IDE installers (Antigravity, Claude Code, Cursor, Codex) and Single Source of Truth adapters.
-- [FRAMEWORK_CHANGELOG.md](FRAMEWORK_CHANGELOG.md): Version history and exported architecture decision records.
+- [FRAMEWORK_CHANGELOG.md](FRAMEWORK_CHANGELOG.md): Version history and release engineering notes.
 
 ## Core Runtime & Skills
 - [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, and state hydration.

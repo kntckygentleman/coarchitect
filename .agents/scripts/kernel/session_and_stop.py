@@ -13,10 +13,17 @@ from .audit_chain import _load_epistemic_manifest
 from .constants import (
     CONTRAST_FRAME_RE,
     DANGLING_REPLY_TTL_SECONDS,
+    MD_FENCE_BLOCK_RE,
+    MD_INLINE_CODE_RE,
     PSEUDO_WEIGHT_RE,
+    SPOKEN_MACHINE_PSYCH_RE,
+    SPOKEN_OVEREXPLAIN_TAKEAWAY_RE,
     SPOKEN_SERVILE_CLOSER_RE,
+    SPOKEN_SOMMELIER_MENU_RE,
     SPOKEN_STAGE_DIRECTION_RE,
     SPOKEN_SYCOPHANTIC_OPENER_RE,
+    SPOKEN_USER_OPTIONS_ASK_RE,
+    STIFF_UNCONTRACTED_RE,
     UNPROMPTED_TYPOLOGY_JARGON_RE,
     USER_TYPOLOGY_TOPIC_RE,
     USER_VOICE_META_RE,
@@ -26,6 +33,63 @@ from .constants import (
     now_local,
 )
 from .security_and_locks import file_sha256_and_size, lint_markdown_slop
+
+_SPOKEN_MD_TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
+_SPOKEN_BLOCKQUOTE_LINE_RE = re.compile(r"^\s*>.*$", re.MULTILINE)
+_SPOKEN_QUOTED_SPAN_RE = re.compile(
+    r"\"[^\"\n]{1,240}\"|\u201c[^\u201d\n]{1,240}\u201d"
+    r"|(?:(?<=^)|(?<=[\s(\[{]))(?:'[^'\n]{2,200}'|\u2018[^\u2019\n]{2,200}\u2019)(?=$|[\s.,!?;:)\]}])"
+)
+_VOICE_ANCHOR_LINE_RE = re.compile(r"^\s*(?:bad|good)\s*(?:\([^)]*\))?\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_USER_ECHO_WORD_RE = re.compile(r"[A-Za-z]{4,}")
+
+
+def _strip_prose_for_contractions(reply_text: str) -> str:
+    """Strip code blocks, inline code, tables, blockquotes, and quotes before contraction checks."""
+    cleaned = MD_FENCE_BLOCK_RE.sub(" ", reply_text or "")
+    cleaned = MD_INLINE_CODE_RE.sub(" ", cleaned)
+    cleaned = _SPOKEN_MD_TABLE_LINE_RE.sub(" ", cleaned)
+    cleaned = _SPOKEN_BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
+    return _SPOKEN_QUOTED_SPAN_RE.sub(" ", cleaned)
+
+
+def check_voice_anchor_parrot(ws_root: str, prose_only: str) -> str | None:
+    """Block spoken replies copying 6-word shingles verbatim from human-voice.md calibration anchors."""
+    if not prose_only:
+        return None
+    reply_words = re.findall(r"[a-z0-9']+", prose_only.lower())
+    if len(reply_words) < 6:
+        return None
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    candidates = [
+        os.path.join(ws_root, ".agents", "rules", "human-voice.md"),
+        os.path.join(WORKSPACE_ROOT, ".agents", "rules", "human-voice.md"),
+        os.path.join(repo_root, ".agents", "rules", "human-voice.md"),
+    ]
+    anchor_text = ""
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            try:
+                with open(cand, "r", encoding="utf-8") as rf:
+                    anchor_text = rf.read()
+                break
+            except OSError:
+                continue
+    if not anchor_text:
+        return None
+    shingles: dict[tuple[str, ...], str] = {}
+    for m in _VOICE_ANCHOR_LINE_RE.finditer(anchor_text):
+        w_list = re.findall(r"[a-z0-9']+", m.group(1).lower())
+        for idx in range(len(w_list) - 5):
+            gram = tuple(w_list[idx : idx + 6])
+            shingles[gram] = " ".join(gram)
+    if not shingles:
+        return None
+    for idx in range(len(reply_words) - 5):
+        gram = tuple(reply_words[idx : idx + 6])
+        if gram in shingles:
+            return shingles[gram]
+    return None
 
 
 def check_session_start_anomalies(
@@ -247,12 +311,14 @@ def evaluate_operational_stop(
         return {"decision": "stop"}
 
     reply_text = "\n\n".join(chunks)
-    prose_only = re.sub(r"```[\s\S]*?```", " ", reply_text)
-    prose_only = re.sub(r"`[^`\n]+`", " ", prose_only)
+    prose_only = MD_FENCE_BLOCK_RE.sub(" ", reply_text)
+    prose_only = MD_INLINE_CODE_RE.sub(" ", prose_only)
+    unquoted_prose = _strip_prose_for_contractions(reply_text)
 
     user_text = _normalize_stop_user_text(last_user_input)
     if not user_text and last_user_idx >= 0:
         user_text = _normalize_stop_user_text(str(steps[last_user_idx].get("content") or ""))
+    user_echo_tokens = frozenset(_USER_ECHO_WORD_RE.findall(user_text.lower()))
 
     veto_reasons: list[str] = []
     if not USER_TYPOLOGY_TOPIC_RE.search(user_text):
@@ -261,15 +327,39 @@ def evaluate_operational_stop(
             veto_reasons.append(f"Unprompted typology shorthand '{jargon_m.group(0)}' detected")
 
     if not USER_VOICE_META_RE.search(user_text):
+        parrot_hit = check_voice_anchor_parrot(workspace_root, prose_only)
+        if parrot_hit:
+            veto_reasons.append(
+                f"Copied voice-calibration anchor phrase '{parrot_hit}' verbatim "
+                "(human-voice.md: keep the cadence in your own words)"
+            )
         if pared_spoken_slop:
-            if PSEUDO_WEIGHT_RE.search(prose_only):
+            if PSEUDO_WEIGHT_RE.search(unquoted_prose):
                 veto_reasons.append("Anti-Slop Gate (human-voice.md): Unparsed '[WEIGHT: ...]' tag detected.")
-            elif CONTRAST_FRAME_RE.search(prose_only):
+            elif CONTRAST_FRAME_RE.search(unquoted_prose):
                 veto_reasons.append("Anti-Slop Gate (human-voice.md): Negative-positive contrast frame detected.")
         else:
-            slop_err = lint_markdown_slop("SPOKEN_REPLY.md", prose_only)
+            slop_err = lint_markdown_slop(
+                "SPOKEN_REPLY.md",
+                unquoted_prose,
+                exempt_tokens=user_echo_tokens,
+            )
             if slop_err:
                 veto_reasons.append(slop_err)
+            stiff_m = STIFF_UNCONTRACTED_RE.search(unquoted_prose)
+            if stiff_m:
+                veto_reasons.append(
+                    f"Stiff uncontracted conversational phrase '{stiff_m.group(0)}' detected "
+                    "(human-voice.md: use natural contractions in chat prose)"
+                )
+            if SPOKEN_SOMMELIER_MENU_RE.search(prose_only) and not SPOKEN_USER_OPTIONS_ASK_RE.search(user_text):
+                veto_reasons.append(
+                    "Multi-branch 'If you want X... If you want Y...' recommendation menu detected"
+                )
+            if SPOKEN_OVEREXPLAIN_TAKEAWAY_RE.search(unquoted_prose):
+                veto_reasons.append("Moralizing takeaway tail detected (stop once the concrete point lands)")
+        if SPOKEN_MACHINE_PSYCH_RE.search(unquoted_prose):
+            veto_reasons.append("Machine/circuit metaphor applied to human psychology detected")
         if SPOKEN_SYCOPHANTIC_OPENER_RE.search(prose_only):
             veto_reasons.append("Sycophantic filler opener detected (start directly on substance)")
         if SPOKEN_STAGE_DIRECTION_RE.search(prose_only):

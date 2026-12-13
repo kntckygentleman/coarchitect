@@ -11,6 +11,9 @@ Modularized the governance kernel, anti-wireheading engine, staging promotion, a
 3. Added `.agents/scripts/provenance_gate.py` for canonical SHA-256 tree attestation and transactional CAS rollback across `/iterate` promotion (`iterate_stage.py`, `iterate_stage_common.py`, `iterate_stage_apply.py`).
 4. Replaced provider-specific inbox glue with `.agents/skills/outbound-comms-gate/` (`outbound_comms_gate.py`) and enforced the 800-line module-size ceiling inside `audit_log.py harness-audit`.
 5. Reorganized unit tests into subsystem-aligned files (`test_bootstrap_and_cross_ide.py`, `test_security_and_comms_gate.py`, `test_audit_and_reference_gates.py`, `test_anti_wirehead.py`, `test_fault_injection.py`).
+6. Replaced single-token prose blacklists with context-aware Tier-1 syntactic collocations, Tier-2 soft-buzzword density checks (`>= 2` combined hits), statistical `robust` term exemptions, quote and table stripping, and user-prompt echo immunity.
+7. Unlocked automatic `Model="inherit"` subagent delegation across active parent slots (`slot_0_mechanical` through `slot_3_architect`) while keeping retired legacy model aliases blocked, and updated `/council` and `/iterate` seats to primary-lane contracts leading with their single highest-severity finding in the first two sentences.
+8. Prioritized critical `DECISION_FLIP` and `GUARD_DROP` AST mutants ahead of non-critical boundary shifts in `wirehead/mutation_runner.py`, gated weekly mutation checks strictly on zero critical survivors (`critical_survived == 0`), and added `tests/test_coarchitect_critical_guards.py` plus `tests/test_slop_collocations_and_density.py`.
 
 ## v2.1.0
 

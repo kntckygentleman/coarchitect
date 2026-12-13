@@ -26,7 +26,7 @@ Every byte loaded in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or always-active `.a
 | `slot_0_mechanical` | Inbox scans, CLI runners, Round 2+ diff verification, 200-word digests | Lowest-cost fast model; terminated immediately after summary |
 | `slot_1_workhorse` | Default coding sessions, domain modeling, Round 1 `/iterate` critiques | Inherits smoothly for subagent workflows |
 | `slot_2_engineer` | Multi-file architecture, deep bug hunts, coordinated implementation passes | Paired two-phase planning and verification |
-| `slot_3_architect` | Core security boundaries, novel research validation, `--deep` `/council` calls | Explicit deep flag required for heavy child inheritance |
+| `slot_3_architect` | Core security boundaries, novel research validation, high-stakes `/council` audits | Supports `Model="inherit"` subagents while blocking retired legacy model aliases |
 | `slot_qc_independent` | Cross-family non-promoting second opinion and quota fallback | Pinned to an independent model pool outside primary quota |
 
 ## Hash-Chained Audit Log and State Caps

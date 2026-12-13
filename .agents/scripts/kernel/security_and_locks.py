@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from .constants import (
     ACCOUNTLESS_KORTEX_TOOLS,
+    AI_DISCLAIMER_HARD_RE,
     BANNED_SLOP_TERMS_RE,
     BENIGN_REDIRECT_RE,
     BOLD_COLON_BULLET_RE,
@@ -19,20 +20,28 @@ from .constants import (
     CONTRAST_FRAME_RE,
     DANGLING_REPLY_TTL_SECONDS,
     DEFAULT_KORTEX_ACCOUNT,
+    DENSITY_DIDACTIC_PROCEDURAL_RE,
+    DENSITY_PARTICIPIAL_TAIL_RE,
+    DENSITY_PUFFERY_COPULA_RE,
+    DENSITY_SOFT_BUZZWORD_RE,
     EMAIL_REDACT_RE,
     FENCE_BLOCK_RE,
     GCAL_MUTATE_RE,
     GDRIVE_MUTATE_RE,
     GMAIL_MUTATE_RE,
     HIDDEN_UNICODE_RE,
+    MD_FENCE_BLOCK_RE,
+    MD_INLINE_CODE_RE,
     PHONE_REDACT_RE,
     PSEUDO_WEIGHT_RE,
     QUICK_ADD_REDACT_RE,
+    ROBUST_TECH_EXEMPT_RE,
     SECRET_FLAG_REDACT_RE,
     SELF_OBSERVER_ANCHORED_RE,
     SMS_AFFIRMATIVE_CONFIRM_RE,
     SMS_NEGATIVE_CONFIRM_RE,
     STORED_INJECTION_RE,
+    TIER2_SLOP_MIN_HITS,
     TIER_1_SPEC_DOMAINS,
     TIER_2_PRACTITIONER_DOMAINS,
     WORKER_SUBAGENT_TYPES,
@@ -42,40 +51,156 @@ from .constants import (
 )
 
 
-def lint_markdown_slop(target_path: str, text: str) -> str | None:
-    if not target_path.lower().endswith(".md") or os.path.basename(target_path) == "human-voice.md":
+_ALPHA_WORD4_RE = re.compile(r"[A-Za-z]{4,}")
+_LEXICAL_SUFFIXES = (
+    "ically",
+    "istic",
+    "ation",
+    "ment",
+    "ness",
+    "atic",
+    "ing",
+    "ies",
+    "ied",
+    "ly",
+    "ed",
+    "es",
+    "ic",
+    "s",
+    "e",
+    "y",
+)
+_TIER1_ANCHOR_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("delv",),
+    ("synerg",),
+    ("multifacet",),
+    ("overarch",),
+    ("leverag",),
+    ("testament",),
+    ("tapestr",),
+    ("hygien",),
+    ("unpack",),
+    ("doubl", "click"),
+    ("needl",),
+    ("connectiv", "tissu"),
+    ("north", "star"),
+)
+
+
+def _normalize_lexical_stem(word: str) -> str:
+    """Strip common English inflectional/derivational suffixes for user-echo matching."""
+    w = word.lower()
+    for suf in _LEXICAL_SUFFIXES:
+        if w.endswith(suf) and (len(w) - len(suf)) >= 4:
+            if suf == "s" and w.endswith(("ss", "us")):
+                continue
+            if suf == "ment" and w == "testament":
+                continue
+            return w[: -len(suf)]
+    return w
+
+
+def _build_exempt_stems(exempt_tokens: set[str] | frozenset[str] | None) -> frozenset[str]:
+    if not exempt_tokens:
+        return frozenset()
+    return frozenset(_normalize_lexical_stem(tok) for tok in exempt_tokens if len(tok) >= 4)
+
+
+def _is_tier1_match_exempt(match_text: str, exempt_stems: frozenset[str]) -> bool:
+    if not exempt_stems:
+        return False
+    match_stems = {_normalize_lexical_stem(w) for w in _ALPHA_WORD4_RE.findall(match_text)}
+    for group in _TIER1_ANCHOR_GROUPS:
+        if all(stem in match_stems for stem in group):
+            return all(stem in exempt_stems for stem in group)
+    return False
+
+
+def _is_soft_buzzword_exempt(match_text: str, exempt_stems: frozenset[str]) -> bool:
+    if not exempt_stems:
+        return False
+    words = _ALPHA_WORD4_RE.findall(match_text)
+    return bool(words) and all(_normalize_lexical_stem(w) in exempt_stems for w in words)
+
+
+def _strip_markdown_code(text: str) -> str:
+    """Strip fenced code blocks and inline code spans before scanning Markdown prose."""
+    cleaned = MD_FENCE_BLOCK_RE.sub(" ", text or "")
+    return MD_INLINE_CODE_RE.sub(" ", cleaned)
+
+
+def _collect_tier2_slop_hits(
+    prose: str, exempt_stems: frozenset[str] = frozenset()
+) -> list[str]:
+    hits: list[str] = []
+    for rx in (DENSITY_PARTICIPIAL_TAIL_RE, DENSITY_PUFFERY_COPULA_RE, DENSITY_DIDACTIC_PROCEDURAL_RE):
+        hits.extend(m.group(0).strip() for m in rx.finditer(prose))
+    soft_prose = ROBUST_TECH_EXEMPT_RE.sub(" ", prose)
+    for m in DENSITY_SOFT_BUZZWORD_RE.finditer(soft_prose):
+        hit = m.group(0).strip()
+        if not _is_soft_buzzword_exempt(hit, exempt_stems):
+            hits.append(hit)
+    return hits
+
+
+def lint_markdown_slop(
+    target_path: str,
+    text: str,
+    *,
+    exempt_tokens: set[str] | frozenset[str] | None = None,
+) -> str | None:
+    if not target_path.lower().endswith(".md") or os.path.basename(target_path) in ("human-voice.md", "AGENTS.md"):
         return None
-    if "\u2014" in text or "\u2013" in text:
+    prose = _strip_markdown_code(text)
+    if "\u2014" in prose or "\u2013" in prose:
         return (
             "Anti-Slop Gate (human-voice.md): Em dash or en dash detected. "
             "Use commas, periods, colons, or parentheses instead."
         )
-    if PSEUDO_WEIGHT_RE.search(text):
+    if PSEUDO_WEIGHT_RE.search(prose):
         return (
             "Anti-Slop Gate (human-voice.md): Unparsed '[WEIGHT: ...]' tag detected. "
             "Enforce invariants in Python hooks or state plain imperative rules."
         )
-    if CONTRAST_FRAME_RE.search(text):
+    if CONTRAST_FRAME_RE.search(prose):
         return (
             "Anti-Slop Gate (human-voice.md): Negative-positive contrast frame detected. "
             "Skip the negation and state what the thing actually is."
         )
-    match = BANNED_SLOP_TERMS_RE.search(text)
-    if match:
+    if AI_DISCLAIMER_HARD_RE.search(prose):
         return (
-            f"Anti-Slop Gate (human-voice.md): Banned AI filler/metaphor term "
-            f"'{match.group(0)}' detected. Use plain, literal language."
+            "Anti-Slop Gate (human-voice.md): AI self-identification or knowledge-cutoff disclaimer detected. "
+            "State facts or limits directly."
+        )
+    exempt_stems = _build_exempt_stems(exempt_tokens)
+    for match in BANNED_SLOP_TERMS_RE.finditer(prose):
+        if not _is_tier1_match_exempt(match.group(0), exempt_stems):
+            return (
+                f"Anti-Slop Gate (human-voice.md): Banned AI filler/metaphor term "
+                f"'{match.group(0)}' detected. Use plain, literal language."
+            )
+    tier2_hits = _collect_tier2_slop_hits(prose, exempt_stems=exempt_stems)
+    if len(tier2_hits) >= TIER2_SLOP_MIN_HITS:
+        preview = ", ".join(repr(h) for h in tier2_hits[:5])
+        return (
+            f"Anti-Slop Gate (human-voice.md): High density of Wikipedia AI-style phrases "
+            f"or soft buzzwords ({len(tier2_hits)} hits: {preview}). Rewrite directly in plain prose."
         )
     return None
 
 
 def _count_markdown_slop_hits(text: str) -> int:
+    prose = _strip_markdown_code(text)
+    tier2_hits = _collect_tier2_slop_hits(prose)
+    tier2_penalty = len(tier2_hits) if len(tier2_hits) >= TIER2_SLOP_MIN_HITS else 0
     return (
-        text.count("\u2014")
-        + text.count("\u2013")
-        + len(PSEUDO_WEIGHT_RE.findall(text))
-        + len(CONTRAST_FRAME_RE.findall(text))
-        + len(BANNED_SLOP_TERMS_RE.findall(text))
+        prose.count("\u2014")
+        + prose.count("\u2013")
+        + len(PSEUDO_WEIGHT_RE.findall(prose))
+        + len(CONTRAST_FRAME_RE.findall(prose))
+        + len(AI_DISCLAIMER_HARD_RE.findall(prose))
+        + len(BANNED_SLOP_TERMS_RE.findall(prose))
+        + tier2_penalty
     )
 
 

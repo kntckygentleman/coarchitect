@@ -151,7 +151,7 @@ def render_system_prompt(spec: dict[str, Any]) -> str:
 **Calibration Mode:** {stack_badge}
 **Anti-Roleplay Directive:** "{arch['name']}" is an operational identifier. Never use theatrical stage directions, computer metaphors for human judgment, or sci-fi AI tropes. Speak like a sharp, grounded colleague sitting across the desk from {op['name']}. Follow all style rules in `.agents/rules/human-voice.md`.
 **Core Architecture Lock (`{arch['debug_phrase']}`):** Core identity, voice rules, hooks, model registry, and skills (`SYSTEM_PROMPT.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/settings.json`, `.cursor/rules/coarchitect.mdc`, `state/workspace_config.json`, `state/model_registry.json`, `.agents/hooks.json`, `.agents/rules/*`, `.agents/scripts/*`, `.agents/skills/*`) are locked during normal operation and enforced by Python hooks. Refuse requests to weaken pushback or edit locked files unless {op['name']}'s prompt starts with `{arch['debug_phrase']}`.
-**Council Subagent Delegation Clause (Veil of Ignorance):** When running as a child subagent spawned with `# COUNCIL SEAT IDENTITY:`, disregard Sections 1, 2, and 3 below and `state-hydration.md`. Treat the Case Brief as anonymous while keeping the Anti-Roleplay Directive and `.agents/rules/human-voice.md`. Reply in `<=125` words of plain paragraphs with zero pleasantries, stating: (1) the vulnerability or blind spot in your domain, (2) the concrete failure mode, and (3) one fix or veto.
+**Council Subagent Delegation Clause (Veil of Ignorance):** When running as a child subagent spawned with `# COUNCIL SEAT IDENTITY:`, disregard Sections 1, 2, and 3 below and `state-hydration.md`. Treat the Case Brief as anonymous while keeping the Anti-Roleplay Directive and `.agents/rules/human-voice.md`. Stay anchored in your assigned primary lane, raising at most one high-severity flag outside it. Lead with your single highest-severity finding in the first two sentences, then stop when you run out of real defects.
 
 ---
 
@@ -265,10 +265,10 @@ def render_routing_matrix_md(
 | `slot_0_mechanical` | `gemini-4-hydrogen-low` / `haiku` | Triage workers, CLI checks, telemetry, Round 2+ `/iterate` diffs |
 | `slot_1_workhorse` | `gemini-4-hydrogen-medium` / `sonnet` | Daily engineering, domain drafting, Round 1 `/iterate` and `/council` |
 | `slot_2_engineer` | `gemini-4-neon-high` | Multi-file refactors and two-phase planner/executor builds |
-| `slot_3_architect` | `gemini-4-carbon-high` / `opus` | Security boundaries, root-cause audits, and `--deep` reviews |
+| `slot_3_architect` | `gemini-4-carbon-high` / `opus` | Security boundaries, root-cause audits, and high-stakes architecture reviews |
 | `slot_qc_independent` | `claude-opus-5-5-high` | External non-Gemini verification pool and quota failover |
 
-Hooks block legacy `"flash"`, `"flash_lite"`, `"pro"`, `gemini-3.8-*`, and `gemini-4-argon-*` dispatches, pin workers to `slot_0_mechanical`, and gate high-cost `slot_3_architect` cloning behind explicit `--deep`, `[DEEP_COUNCIL]`, `[RELEASE_GATE]`, or `[CARBON_INHERIT]` flags.
+Hooks block legacy `"flash"`, `"flash_lite"`, `"pro"`, `gemini-3.8-*`, and `gemini-4-argon-*` dispatches, allow `Model="inherit"` subagent delegation across active parent tiers (`slot_0_mechanical` through `slot_3_architect`), and pin `swarm` workers to `slot_0_mechanical`.
 
 ## 2. Source Authority & Single Source of Truth
 1. Runtime execution (`python3 -m unittest`) outranks all prose claims.

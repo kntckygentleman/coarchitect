@@ -29,7 +29,7 @@ Co-Architect enforces operational boundaries in local Python code before an assi
 Clone the repository and run the setup script with standard `Python 3.9+` (zero external pip dependencies):
 
 ```bash
-git clone <repo-url> coarchitect
+git clone https://github.com/kntckygentleman/coarchitect.git coarchitect
 cd coarchitect
 python3 bootstrap.py build --platform antigravity --ssot local --install-git-hook
 ```

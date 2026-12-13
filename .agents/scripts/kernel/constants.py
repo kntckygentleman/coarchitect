@@ -189,7 +189,7 @@ TIER_2_PRACTITIONER_DOMAINS = (
     "swebench.com",
 )
 
-VALID_SUBAGENT_MODELS = ("inherit",)
+VALID_SUBAGENT_MODELS = ("", "inherit")
 BANNED_LEGACY_SUBAGENT_MODELS = ("flash", "flash_lite", "pro")
 BUILTIN_MEDIA_SUBAGENT_TYPES = ("browser", "image-generator")
 WORKER_SUBAGENT_TYPES = ("sms-triage-worker", "comms-triage-worker", "research")
@@ -265,9 +265,9 @@ _DEFAULT_MODEL_REGISTRY: dict[str, Any] = {
             "ring": 1,
         },
     },
-    "auto_inherit_slots": ["slot_0_mechanical", "slot_1_workhorse", "slot_2_engineer"],
-    "worker_inherit_slots": ["slot_0_mechanical", "slot_1_workhorse"],
-    "explicit_flag_inherit_slots": ["slot_3_architect"],
+    "auto_inherit_slots": ["slot_0_mechanical", "slot_1_workhorse", "slot_2_engineer", "slot_3_architect"],
+    "worker_inherit_slots": ["slot_0_mechanical", "slot_1_workhorse", "slot_2_engineer", "slot_3_architect"],
+    "explicit_flag_inherit_slots": [],
     "runtime_model_aliases": {"gemini-flash-worker-agy": "slot_1_workhorse"},
     "banned_legacy_patterns": [
         "flash",
@@ -281,18 +281,111 @@ _DEFAULT_MODEL_REGISTRY: dict[str, Any] = {
     ],
 }
 
+MD_FENCE_BLOCK_RE = re.compile(r"````[\s\S]*?````|```[\s\S]*?```")
+MD_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+TIER2_SLOP_MIN_HITS = 2
+
 BANNED_SLOP_TERMS_RE = re.compile(
-    r"\b(delve|delving|tapestry|testament|pivotal|crucial|underscore|underscores|"
-    r"foster|fostering|streamline|seamless|paradigm|synergy|holistic|multifaceted|"
-    r"robust|nuanced|empower|guardrails|hygiene|"
-    r"overarching|flywheel|north star|connective tissue|load-bearing|sieve|unpack|"
-    r"double-click|move the needle|symphonic|battle-tested)\b",
+    r"\b(?:delv(?:e|es|ed|ing)|synerg(?:y|ies)|multifaceted|overarching)\b"
+    r"|\bleverag(?:e|es|ed|ing)\s+(?:the|a|an|this|that|these|those|our|your|its|their)\b"
+    r"|\b(?:stands?|serves?|acts?|is|remains?)\s+as\s+a\s+(?:\w+\s+)?testament\s+to\b"
+    r"|\ba\s+(?:(?:true|clear|living|powerful|direct|real|strong)\s+)?testament\s+to\b"
+    r"|\ba\s+(?:(?:rich|vibrant|complex|intricate|diverse|woven)\s+)?tapestr(?:y|ies)\s+of\b"
+    r"|\binto\s+the\s+tapestry\s+of\b"
+    r"|\b(?:code|prompt|repo|repository|data|architectural|operational|context|commit|git|test|type|config|dependency|workflow)\s+hygiene\b"
+    r"|\bunpack(?:s|ed|ing)?\s+(?:this|that|the|your|our|these|those)\s+(?:idea|question|concept|point|claim|dynamic|tension|nuance|thought|assumption|framing|argument)s?\b"
+    r"|\bdouble[- ]click(?:s|ed|ing)?\s+on\b"
+    r"|\bmov(?:e|es|ed|ing)\s+the\s+needle\b"
+    r"|\bconnective\s+tissue\s+(?:of|between|across)\b"
+    r"|\b(?:our|your|the|a)\s+north\s+star\b",
+    re.IGNORECASE,
+)
+
+DENSITY_SOFT_BUZZWORD_RE = re.compile(
+    r"\b(?:crucia(?:l|lly)|pivota(?:l|lly)|robus(?:t|tly|tness)|nuanc(?:e|es|ed)|"
+    r"foste(?:r|rs|red|ring)|streamlin(?:e|es|ed|ing)|seamles(?:s|sly|sness)|"
+    r"paradig(?:m|ms|matic)|holisti(?:c|cally)|empowe(?:r|rs|red|ring|rment)|"
+    r"underscor(?:e|es|ed|ing)|meticulous(?:ly|ness)?|interplay|battle[- ]tested|"
+    r"symphoni(?:c|es)|guardrai(?:l|ls)|load[- ]bearing|flywhee(?:l|ls)|siev(?:e|es)|"
+    r"showcas(?:es|ed|ing)|to\s+showcase)\b",
+    re.IGNORECASE,
+)
+
+ROBUST_TECH_EXEMPT_RE = re.compile(
+    r"\brobust\s+(?:regression|estimators?|standard\s+errors?|statistics?|statistical|"
+    r"optimization|covariance|control|scaler|loss|pca|inference|z[- ]?scores?|means?|medians?)\b",
     re.IGNORECASE,
 )
 
 CONTRAST_FRAME_RE = re.compile(
-    r"\b(?:it's not\s+[^.,;\n]+,\s*it's|isn't just about\s+[^.,;\n]+;\s*it's about|"
-    r"less like\s+[^.,;\n]+,\s*and more like)\b",
+    r"\b(?:it['\u2019]?s\s+not\s+[^.,;\n]{1,60},\s*it['\u2019]?s"
+    r"|it\s+is\s+not\s+[^.,;\n]{1,60},\s*it\s+is"
+    r"|isn['\u2019]?t\s+just\s+(?:about\s+)?[^.,;\n]{1,60}[;,]\s*it['\u2019]?s(?:\s+about)?"
+    r"|less\s+like\s+[^.,;\n]{1,60},\s*(?:and\s+)?more\s+like"
+    r"|you\s+don['\u2019]?t\s+need\s+[^.,;\n]{1,60}[.,;]\s*you\s+need"
+    r"|you\s+do\s+not\s+need\s+[^.,;\n]{1,60}[.,;]\s*you\s+need"
+    r"|should\s+be\s+(?:treated|viewed|understood|presented)\s+as\s+[^.,;\n]{2,60}\s+rather\s+than(?:\s+as)?\b)",
+    re.IGNORECASE,
+)
+
+AI_DISCLAIMER_HARD_RE = re.compile(
+    r"\b(?:as\s+an?\s+(?:ai(?:\s+language\s+model|\s+assistant)?|large\s+language\s+model)\b"
+    r"|as\s+of\s+my\s+(?:last\s+)?(?:knowledge|training)\s+(?:update|cutoff)\b"
+    r"|up\s+to\s+my\s+knowledge\s+cutoff\b"
+    r"|i\s+don['\u2019]?t\s+have\s+personal\s+(?:feelings|opinions|experiences),\s+but\b)",
+    re.IGNORECASE,
+)
+
+DENSITY_PARTICIPIAL_TAIL_RE = re.compile(
+    r",\s*(?:highlighting|emphasizing|symbolizing|reflecting|cementing|solidifying|reinforcing|illustrating)\s+"
+    r"(?:its|the|their|how|a\s+broader|new\b)\b",
+    re.IGNORECASE,
+)
+
+DENSITY_PUFFERY_COPULA_RE = re.compile(
+    r"(?:\b(?:stands|serves)\s+as\s+a\s+(?:reminder|symbol|beacon|cornerstone|focal\s+point)\b"
+    r"|\bmarks\s+a\s+(?:significant|key|major|historic)\s+(?:shift|turning\s+point|moment|milestone)\b"
+    r"|\b(?:evolving|ever-changing)\s+landscape\b"
+    r"|\bplays\s+a\s+(?:vital|significant|key|central)\s+role\s+in\s+shaping\b"
+    r"|\bindelible\s+mark\b)",
+    re.IGNORECASE,
+)
+
+DENSITY_DIDACTIC_PROCEDURAL_RE = re.compile(
+    r"(?:\bit(?:'|\u2019|\s+is)\s+(?:important|worth)\s+(?:to\s+note|noting|to\s+remember|remembering)\s+that\b"
+    r"|(?:^|\n)\s*(?:in\s+summary|in\s+conclusion)\s*,"
+    r"|\bi\s+hope\s+this\s+helps\b"
+    r"|\bwhile\s+preserving\s+(?:the\s+)?(?:original\s+meaning|existing\s+structure)\b"
+    r"|\bensuring\s+full\s+compliance\s+with\b)",
+    re.IGNORECASE,
+)
+
+STIFF_UNCONTRACTED_RE = re.compile(
+    r"\b(?:i\s+am\s+(?:not|going|just|still|pretty|really|definitely|glad|sorry|sure|happy|afraid|trying|thinking|checking|running|looking|waiting)|"
+    r"i\s+have\s+(?:been|not|got)|i\s+do\s+not|i\s+did\s+not|i\s+cannot|i\s+will\s+not|i\s+would\s+not|"
+    r"it\s+is\s+(?:not|just|worth|hard|funny|weird|clear|fine|fair|safe|easy|a\b)|"
+    r"that\s+is\s+(?:why|not|what|how|because|just)|there\s+is\s+(?:not|no\b|nothing)|"
+    r"(?:we|you|they)\s+(?:are\s+not|do\s+not|did\s+not|cannot|will\s+not|have\s+not)|"
+    r"does\s+not\s+have|do\s+not\s+know|have\s+not\s+bothered)\b",
+    re.IGNORECASE,
+)
+
+SPOKEN_SOMMELIER_MENU_RE = re.compile(
+    r"(?:if\s+you\s+(?:want|like|prefer|are\s+looking\s+for)\b[\s\S]{10,260}\bif\s+you\s+(?:want|like|prefer|are\s+looking\s+for)\b)",
+    re.IGNORECASE,
+)
+SPOKEN_USER_OPTIONS_ASK_RE = re.compile(
+    r"\b(?:options?|choices?|alternatives?|compare|trade[- ]?offs?|menu|which\s+one|pros\s+and\s+cons)\b",
+    re.IGNORECASE,
+)
+SPOKEN_OVEREXPLAIN_TAKEAWAY_RE = re.compile(
+    r"\b(?:there\s+is\s+something\s+(?:uniquely|inherently|deeply)\b|that['\u2019]?s\s+what\s+makes\s+it\b|"
+    r"that\s+is\s+what\s+makes\s+it\b|which\s+is\s+what\s+makes\s+it\b)",
+    re.IGNORECASE,
+)
+SPOKEN_MACHINE_PSYCH_RE = re.compile(
+    r"\b(?:(?:your|my|his|her|their|human|emotional|relational|cognitive|mental)\s+(?:internal\s+)?"
+    r"(?:operating\s+system|firmware|circuitry|internal\s+wiring|cpu|bandwidth)\b|hardwired\s+to\s+feel\b)",
     re.IGNORECASE,
 )
 
@@ -322,12 +415,14 @@ UNPROMPTED_TYPOLOGY_JARGON_RE = re.compile(
     r"sx/sp|sp/sx|so/sp|so[- ]last)\b",
     re.IGNORECASE,
 )
-USER_VOICE_META_RE = re.compile(r"\b(?:human-voice\.md|anti-slop|lint_markdown_slop)\b", re.IGNORECASE)
+USER_VOICE_META_RE = re.compile(r"\b(?:human-voice\.md|anti?[- ]?slop|lint_markdown_slop)\b", re.IGNORECASE)
 SPOKEN_SYCOPHANTIC_OPENER_RE = re.compile(
     r"\A\s*(?:that'?s\s+a\s+(?:great|fantastic|wonderful|really\s+good|excellent)\s+(?:point|question|observation|call|catch)"
     r"|you'?ve\s+hit\s+on\s+something\s+important"
     r"|spot\s+on[!.,]"
     r"|(?:great|excellent|fantastic)\s+question[!.,]"
+    r"|(?:certainly|of\s+course|absolutely)[!.,]"
+    r"|you['\u2019]?re\s+absolutely\s+right\b"
     r"|you\s+are\s+100%\s+right\b)",
     re.IGNORECASE,
 )

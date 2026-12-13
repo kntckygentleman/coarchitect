@@ -23,13 +23,8 @@ from .constants import (
     KORTEX_BULK_SUPPORTED_TOOLS,
     KORTEX_MUTATION_TOOLS,
     KORTEX_OCC_TOOLS,
-    MECHANICAL_CHECK_ROLE_RE,
-    MECHANICAL_CHECK_TAG_RE,
-    OPERATOR_INHERIT_AUTH_RE,
     SHELL_SECRET_FILE_RE,
-    SUBAGENT_INHERIT_TAG_RE,
     VALID_SUBAGENT_MODELS,
-    WORKER_SUBAGENT_TYPES,
     _is_banned_model,
     _all_allowed_models,
     _classify_model_slot,
@@ -666,7 +661,6 @@ def evaluate_base_pre_tool_use(
         sub_type = str(args.get("TypeName") or "").strip().lower()
         sub_role = str(args.get("Role") or "").strip()
         sub_prompt = str(args.get("Prompt") or "").strip()
-        sub_combined = f"{sub_type} {sub_role} {sub_prompt}"
         if (ANY_DEBUG_MODE_RE.search(sub_prompt) or ANY_DEBUG_MODE_RE.search(sub_role)) and not in_debug_mode:
             return {
                 "decision": "deny",
@@ -690,7 +684,6 @@ def evaluate_base_pre_tool_use(
                         "route workers to slot_0_mechanical ('haiku') and panels to slot_1_workhorse ('sonnet')."
                     ),
                 }
-            target_slot = _classify_model_slot(claude_model, registry)
         else:
             if sub_model in banned_legacy or is_banned_fn(sub_model, registry):
                 return {
@@ -717,41 +710,6 @@ def evaluate_base_pre_tool_use(
                     "reason": (
                         f"Subagent Model Tiering Gate: 'invoke_subagent' requires Model='inherit' "
                         f"(received {sub_model_raw!r}); dispatch explicit cross-tier workers via swarm pinned to '{slot0_default}'."
-                    ),
-                }
-            target_slot = _classify_model_slot(parent_model, registry)
-
-        is_worker = (
-            sub_type in WORKER_SUBAGENT_TYPES
-            or sub_type.endswith("-worker")
-            or "[round_2_diff]" in sub_combined.lower()
-            or bool(MECHANICAL_CHECK_ROLE_RE.search(sub_type))
-            or bool(MECHANICAL_CHECK_ROLE_RE.search(sub_role))
-            or bool(MECHANICAL_CHECK_TAG_RE.search(sub_combined))
-        )
-        worker_slots = set(registry.get("worker_inherit_slots") or ("slot_0_mechanical", "slot_1_workhorse"))
-        if claude_model:
-            worker_slots = {"slot_0_mechanical"}
-        auto_slots = set(registry.get("auto_inherit_slots") or ("slot_0_mechanical", "slot_1_workhorse", "slot_2_engineer"))
-        if is_worker:
-            if target_slot not in worker_slots:
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: Worker/diff helper '{sub_type or sub_role}' cannot run on "
-                        f"slot {target_slot or 'unknown'!r}; route to slot_0_mechanical ('{slot0_default}' / 'haiku')."
-                    ),
-                }
-        elif target_slot not in auto_slots:
-            operator_authorized = bool(OPERATOR_INHERIT_AUTH_RE.search(last_user_input))
-            subagent_tagged = bool(SUBAGENT_INHERIT_TAG_RE.search(sub_combined))
-            if not (operator_authorized and subagent_tagged):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: High-cost slot ({target_slot or 'unset'}) cannot clone across "
-                        "subagents automatically. Use Hydrogen/Neon/Sonnet or include '--deep', '[DEEP_COUNCIL]', "
-                        "'[RELEASE_GATE]', or '[CARBON_INHERIT]' in both the operator prompt and subagent prompt."
                     ),
                 }
 

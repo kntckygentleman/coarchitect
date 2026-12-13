@@ -95,7 +95,7 @@ class SecurityAndCommsGateTests(unittest.TestCase):
         self.assertIsNotNone(core_hooks.lint_markdown_slop("doc.md", "Plain prose \u2014 broken."))
         self.assertIsNotNone(core_hooks.lint_markdown_slop("doc.md", "[WEIGHT: 0.95] rule"))
         self.assertIsNotNone(core_hooks.lint_markdown_slop("doc.md", "It's not speed, it's clarity."))
-        self.assertIsNotNone(core_hooks.lint_markdown_slop("doc.md", "Let us streamline the tapestry."))
+        self.assertIsNotNone(core_hooks.lint_markdown_slop("doc.md", "Let us streamline a rich tapestry of ideas."))
         self.assertIsNone(core_hooks.lint_markdown_slop("human-voice.md", "Contains delve and em \u2014 dash."))
 
         ok_bullets = "- First plain bullet.\n- Second plain bullet.\n- Third plain bullet.\n- **Exception:** allowed once.\n"
@@ -105,6 +105,30 @@ class SecurityAndCommsGateTests(unittest.TestCase):
         err = core_hooks.bold_colon_bullet_violation(bad_bullets)
         self.assertIsNotNone(err)
         self.assertIn("50.0%", err or "")
+
+        # Code blocks and finance/bargaining leverage pass; verb-object leverage, disclaimers, and stacked Tier-2 fail
+        self.assertIsNone(
+            core_hooks.lint_markdown_slop("doc.md", "```python\nx = 'delve \u2014 seamless'\n```\nUse `delve` in code.")
+        )
+        for ok_lev in (
+            "Avoid a leveraged ETF here.",
+            "Trim the leveraged position before close.",
+            "Gradual deleveraging reduced drawdown.",
+        ):
+            self.assertIsNone(core_hooks.lint_markdown_slop("doc.md", ok_lev), ok_lev)
+        self.assertIsNotNone(core_hooks.lint_markdown_slop("doc.md", "We are leveraging our hooks."))
+        self.assertIsNotNone(
+            core_hooks.lint_markdown_slop("doc.md", "Caches should be treated as memory rather than disk.")
+        )
+        self.assertIsNone(
+            core_hooks.lint_markdown_slop("doc.md", "Updated the adapter, reflecting the new schema cleanly.")
+        )
+        self.assertIsNotNone(
+            core_hooks.lint_markdown_slop(
+                "doc.md",
+                "Updated the adapter, reflecting the new schema cleanly. It serves as a cornerstone here.",
+            )
+        )
 
     def test_04_credential_isolation_across_tools_and_shell(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -195,7 +219,7 @@ class SecurityAndCommsGateTests(unittest.TestCase):
                 )
                 self.assertEqual(res["decision"], "deny", f"{bad_model} must be blocked")
 
-            res_carbon_deny = core_hooks.evaluate_base_pre_tool_use(
+            res_carbon_allow = core_hooks.evaluate_base_pre_tool_use(
                 {
                     "conversationId": "c-slot",
                     "modelName": "gemini-4-carbon-high",
@@ -210,7 +234,24 @@ class SecurityAndCommsGateTests(unittest.TestCase):
                 locked_rel_paths=rels,
                 debug_phrase="[Architect Debug Mode]",
             )
-            self.assertEqual(res_carbon_deny["decision"], "deny")
+            self.assertEqual(res_carbon_allow["decision"], "allow")
+
+            res_carbon_omit = core_hooks.evaluate_base_pre_tool_use(
+                {
+                    "conversationId": "c-slot",
+                    "modelName": "gemini-4-carbon-high",
+                    "lastUserInput": "Run review",
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": {"TypeName": "research", "Prompt": "Review this"},
+                    },
+                },
+                workspace_root=str(ws),
+                locked_paths=locked,
+                locked_rel_paths=rels,
+                debug_phrase="[Architect Debug Mode]",
+            )
+            self.assertEqual(res_carbon_omit["decision"], "allow")
 
             res_hydrogen_ok = core_hooks.evaluate_base_pre_tool_use(
                 {
@@ -489,6 +530,55 @@ class SecurityAndCommsGateTests(unittest.TestCase):
                 workspace_root=td,
             )
             self.assertEqual(retry["decision"], "stop")
+
+            # Stiff uncontracted prose triggers veto while code/quotes/tables pass, and 6-gram anchor parroting vetoes
+            (Path(td) / ".agents" / "rules").mkdir(parents=True, exist_ok=True)
+            (Path(td) / ".agents" / "rules" / "human-voice.md").write_text(
+                "```text\ngood: Splitting the rollout into two commits lets us revert cleanly.\n```\n",
+                encoding="utf-8",
+            )
+            tr_stiff = Path(td) / "tr_stiff.jsonl"
+            tr_stiff.write_text(
+                "\n".join([
+                    json.dumps({"type": "USER_INPUT", "content": "Check status."}),
+                    json.dumps({"type": "PLANNER_RESPONSE", "content": "I do not think this needs another file."}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            r_stiff = core_hooks.evaluate_operational_stop({"transcriptPath": str(tr_stiff)}, workspace_root=td)
+            self.assertEqual(r_stiff["decision"], "continue")
+            self.assertIn("Stiff uncontracted", r_stiff["reason"])
+
+            tr_parrot = Path(td) / "tr_parrot.jsonl"
+            tr_parrot.write_text(
+                "\n".join([
+                    json.dumps({"type": "USER_INPUT", "content": "Check status."}),
+                    json.dumps({"type": "PLANNER_RESPONSE", "content": "Note that splitting the rollout into two commits helps."}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            r_parrot = core_hooks.evaluate_operational_stop({"transcriptPath": str(tr_parrot)}, workspace_root=td)
+            self.assertEqual(r_parrot["decision"], "continue")
+            self.assertIn("Copied voice-calibration anchor", r_parrot["reason"])
+
+            tr_ok = Path(td) / "tr_ok.jsonl"
+            tr_ok.write_text(
+                "\n".join([
+                    json.dumps({"type": "USER_INPUT", "content": "Check status."}),
+                    json.dumps({
+                        "type": "PLANNER_RESPONSE",
+                        "content": (
+                            "It's verified. He wrote \"I do not agree\".\n"
+                            "> It is not enabled.\n"
+                            "| Gate | Note |\n| --- | --- |\n| Hook | It is not active |\n"
+                            "```python\nx = 'I cannot fail'\n```"
+                        ),
+                    }),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            r_ok = core_hooks.evaluate_operational_stop({"transcriptPath": str(tr_ok)}, workspace_root=td)
+            self.assertEqual(r_ok["decision"], "stop")
 
     def test_11_lint_security_payload_blocks_bidi_and_tag_chars(self) -> None:
         self.assertIsNotNone(core_hooks.lint_security_payload("x", "hello\u202eworld"))

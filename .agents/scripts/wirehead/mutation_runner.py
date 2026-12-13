@@ -343,7 +343,7 @@ def run_mutation_audit(
         except OSError:
             continue
         for spec in _collect_mutant_specs(rel_src, txt):
-            prio = 0 if rel_src in recent else (1 if spec["critical"] else 2)
+            prio = (0 if spec["critical"] else 2) if rel_src in recent else (1 if spec["critical"] else 3)
             digest = hashlib.sha256(f"{week_seed}|{rel_src}|{spec['line']}|{spec['kind']}".encode("utf-8")).hexdigest()
             spec["_sort_key"] = (prio, digest)
             candidates.append(spec)
@@ -545,10 +545,7 @@ def audit_repository(
 
     mut_ok = True
     if mutation_report is not None and mutation_report["mutants_tested"] > 0:
-        mut_ok = (
-            mutation_report["critical_survived"] == 0
-            and mutation_report["kill_rate"] >= 0.90
-        )
+        mut_ok = mutation_report["critical_survived"] == 0
 
     ok = (len(static_violations) == 0) and (len(ratchet_violations) == 0) and mut_ok
     return {

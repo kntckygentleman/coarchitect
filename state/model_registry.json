@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-13",
   "slots": {
     "slot_0_mechanical": {
       "default": "gemini-4-hydrogen-low",
@@ -47,7 +47,7 @@
         "claude-opus"
       ],
       "api_model": "gemini-4-carbon",
-      "role": "High-stakes security boundaries, architecture audits, and explicit --deep runs"
+      "role": "High-stakes security boundaries, root-cause architecture audits, and deep verification"
     },
     "slot_qc_independent": {
       "default": "claude-opus-5-5-high",
@@ -67,15 +67,16 @@
   "auto_inherit_slots": [
     "slot_0_mechanical",
     "slot_1_workhorse",
-    "slot_2_engineer"
+    "slot_2_engineer",
+    "slot_3_architect"
   ],
   "worker_inherit_slots": [
     "slot_0_mechanical",
-    "slot_1_workhorse"
-  ],
-  "explicit_flag_inherit_slots": [
+    "slot_1_workhorse",
+    "slot_2_engineer",
     "slot_3_architect"
   ],
+  "explicit_flag_inherit_slots": [],
   "runtime_model_aliases": {
     "gemini-flash-worker-agy": "slot_1_workhorse"
   },
