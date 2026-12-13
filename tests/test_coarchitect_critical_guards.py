@@ -148,7 +148,7 @@ class TestCoarchitectCriticalGuards(unittest.TestCase):
         with self.assertRaisesRegex(PermissionError, "Symlink escape blocked"):
             provenance_gate._resolve_safe_destination(sub_link / "out.txt", root)
 
-        with mock.patch.object(provenance_gate.stat, "S_ISLNK", return_value=False):
+        with mock.patch.object(provenance_gate, "stat", types.SimpleNamespace(S_ISLNK=lambda _mode: False)):
             with self.assertRaisesRegex(PermissionError, "Resolved destination escapes"):
                 provenance_gate._resolve_safe_destination(sub_link / "out.txt", root)
 
