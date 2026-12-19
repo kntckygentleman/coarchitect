@@ -420,6 +420,19 @@ def cmd_build(args: argparse.Namespace) -> int:
     adr_md = render_archive_decisions_md(spec, host_info, today_iso)
     hydration_md = render_state_hydration_rule(op_profile_md, routing_md, sprint_md)
     hooks_json_str = render_hooks_json(host_info, target_dir, spec["architect"]["name"])
+    stop_voice_mode = str(getattr(args, "stop_voice_mode", "") or "").strip().lower()
+    if not stop_voice_mode:
+        existing_cfg_p = target_dir / "state" / "workspace_config.json"
+        if existing_cfg_p.is_file():
+            try:
+                old_cfg = json.loads(existing_cfg_p.read_text(encoding="utf-8"))
+                old_mode = str(old_cfg.get("stop_voice_mode") or "").strip().lower()
+                if old_mode in ("active", "passive"):
+                    stop_voice_mode = old_mode
+            except Exception:
+                pass
+    if stop_voice_mode not in ("active", "passive"):
+        stop_voice_mode = "active"
     ws_cfg_str = render_workspace_config_json(
         spec,
         host_info,
@@ -428,6 +441,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         ssot_backend=ssot_backend,
         ssot_target=ssot_target,
         platforms=selected_platforms,
+        stop_voice_mode=stop_voice_mode,
     )
 
     md_targets: dict[str, str] = {
@@ -662,6 +676,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_prv.add_argument("--platform", "--ide", dest="platform", choices=PLATFORM_CHOICES, default="auto")
     s_prv.add_argument("--ssot", choices=SSOT_CHOICES, default="local")
     s_prv.add_argument("--ssot-target", default="")
+    s_prv.add_argument("--stop-voice-mode", choices=("", "active", "passive"), default="")
 
     s_bld = sub.add_parser("build", help="Assemble Co-Architect, install cross-platform hooks, and verify")
     s_bld.add_argument("--target-dir", default=str(STARTER_ROOT))
@@ -682,6 +697,7 @@ def build_parser() -> argparse.ArgumentParser:
     s_bld.add_argument("--install-git-hook", action="store_true")
     s_bld.add_argument("--kortex-account", default="")
     s_bld.add_argument("--notebook-id", default="")
+    s_bld.add_argument("--stop-voice-mode", choices=("", "active", "passive"), default="")
 
     s_hyd = sub.add_parser("refresh-hydration", help="Re-sync .agents/rules/state-hydration.md from state/*.md")
     s_hyd.add_argument("--target-dir", default=str(STARTER_ROOT))

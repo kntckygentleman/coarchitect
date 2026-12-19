@@ -9,7 +9,8 @@ import os
 import re
 from typing import Any
 
-from .audit_chain import _load_epistemic_manifest, _record_pre_hash
+from .audit_chain import _load_epistemic_manifest, _record_pre_hash, resolve_manifest_path
+from .outbound_gate import evaluate_outbound_comms_pre_tool_gate
 from .constants import (
     ANY_DEBUG_MODE_RE,
     APPROVAL_ID_RE,
@@ -79,7 +80,7 @@ def evaluate_base_pre_tool_use(
     )
     conv_id = str(payload.get("conversationId") or "local")[:12]
     step_idx = payload.get("stepIdx")
-    manifest_path = os.path.join(workspace_root, "state", "epistemic_manifest.json")
+    manifest_path = resolve_manifest_path(workspace_root)
     pre_hash_path = os.path.join(workspace_root, "state", ".pre_tool_hashes.json")
 
     load_manifest_fn = facade_attr("_load_epistemic_manifest", _load_epistemic_manifest)
@@ -379,61 +380,18 @@ def evaluate_base_pre_tool_use(
                     ),
                 }
 
-        comms_m = re.search(
-            r"(?:^|[;&|]\s*|\s)(?:python3?(?:\.\d+)?\s+)?(?:\S*/)?outbound_comms_gate\.py\s+"
-            r"(stage-reply|stage-email|stage-gmail|send-staged)\b",
-            cmd_line,
-            re.IGNORECASE,
+        ob_res = evaluate_outbound_comms_pre_tool_gate(
+            cmd_line=cmd_line,
+            manifest_path=manifest_path,
+            user_input_sha=user_input_sha,
+            last_user_input=last_user_input,
+            in_debug_mode=in_debug_mode,
+            tz_name=tz_name,
+            load_manifest_fn=load_manifest_fn,
+            auth_cmd_fn=auth_cmd_fn,
         )
-        comms_subcmd = comms_m.group(1).lower() if comms_m else ""
-        if comms_subcmd in ("stage-reply", "stage-email", "stage-gmail"):
-            _record_manifest_user_input_sha(manifest_path, user_input_sha)
-        elif comms_subcmd == "send-staged":
-            rpl_m = APPROVAL_ID_RE.search(cmd_line)
-            if not rpl_m:
-                return {
-                    "decision": "deny",
-                    "reason": "Outbound Approval Gate: 'send-staged' requires an explicit approval_id (RPL-xxxxxx).",
-                }
-            rpl_id = rpl_m.group(1)
-            m_data = load_manifest_fn(manifest_path)
-            staged_map = m_data.get("staged_replies") or {}
-            rpl_rec = staged_map.get(rpl_id) if isinstance(staged_map, dict) else None
-            if not isinstance(rpl_rec, dict) or rpl_rec.get("status") != "STAGED":
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Outbound Approval Gate: Approval ID '{rpl_id}' is not in STAGED state in "
-                        "epistemic_manifest.json. Stage the draft first via 'stage-reply' or 'stage-email'."
-                    ),
-                }
-            staged_input_sha = rpl_rec.get("user_input_sha256")
-            if staged_input_sha and staged_input_sha == user_input_sha:
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Outbound Human-Turn Gate: Cannot run 'stage-reply' and 'send-staged' "
-                        f"({rpl_id}) in the same turn. Show {rpl_id} to the operator and wait for "
-                        "their confirmation turn."
-                    ),
-                }
-            now_dt = now_local(tz_name)
-            pending_count = sum(
-                1
-                for v in (staged_map.values() if isinstance(staged_map, dict) else ())
-                if _is_staged_reply_active(v, now_dt)
-            )
-            authorized = auth_cmd_fn(last_user_input, rpl_id) or (
-                pending_count == 1 and _user_input_confirms_single_staged_sms(last_user_input)
-            )
-            if not authorized:
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Outbound Approval Gate: 'send-staged' requires operator confirmation "
-                        f"(referencing '{rpl_id}' or an affirmative reply when one draft is pending)."
-                    ),
-                }
+        if ob_res is not None:
+            return ob_res
 
         if GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE.search(cmd_line):
             return {
@@ -608,16 +566,24 @@ def evaluate_base_pre_tool_use(
 
     if tool_name == "swarm":
         sw_action = str(args.get("action") or "").strip().lower()
+        sw_brief_raw = str(args.get("brief") or "")
+        sw_name_raw = str(args.get("name") or "")
+        if (ANY_DEBUG_MODE_RE.search(sw_brief_raw) or ANY_DEBUG_MODE_RE.search(sw_name_raw)) and not in_debug_mode:
+            return {
+                "decision": "deny",
+                "reason": (
+                    "Subagent Privilege-Escalation Gate: 'swarm' cannot inject a "
+                    "'[... Debug Mode]' header when the parent session is not in debug mode."
+                ),
+            }
         if sw_action in ("add", "model"):
             registry = _load_model_registry(workspace_root)
             is_banned_fn = facade_attr("_is_banned_model", _is_banned_model)
             sw_model = str(args.get("model") or "").strip().lower()
-            sw_name = str(args.get("name") or "").strip().lower()
-            sw_brief = str(args.get("brief") or "").lower()
+            sw_name = sw_name_raw.strip().lower()
+            sw_brief = sw_brief_raw.lower()
             is_sw_worker = (
-                sw_name.endswith("-worker")
-                or "comms-triage" in sw_name
-                or "sms-triage" in sw_name
+                bool(re.search(r"(?:^|[-_])(?:worker|triage|scanner|digest)(?:$|[-_])", sw_name))
                 or "[round_2_diff]" in sw_brief
             )
             slot0_allowed = {
@@ -684,6 +650,34 @@ def evaluate_base_pre_tool_use(
                         "route workers to slot_0_mechanical ('haiku') and panels to slot_1_workhorse ('sonnet')."
                     ),
                 }
+            claude_norm = claude_model[len("models/") :] if claude_model.startswith("models/") else claude_model
+            allowed_set = _all_allowed_models(registry)
+            if claude_norm not in allowed_set:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Subagent Model Tiering Gate: Model {claude_model!r} is banned or not registered "
+                        "in state/model_registry.json."
+                    ),
+                }
+            if sub_type in ("sms-triage-worker", "comms-triage-worker") or re.search(
+                r"(?:^|[-_])(?:worker|triage|scanner|digest)(?:$|[-_])", sub_type
+            ):
+                slot0_allowed = {
+                    (s[len("models/") :] if s.startswith("models/") else s)
+                    for s in (
+                        str(m).strip().lower()
+                        for m in ((registry.get("slots") or {}).get("slot_0_mechanical") or {}).get("allowed") or ()
+                    )
+                }
+                if slot0_allowed and claude_norm not in slot0_allowed:
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"Subagent Model Tiering Gate: Worker '{sub_type}' must use slot_0_mechanical "
+                            f"('{slot0_default}'), not {claude_model!r}."
+                        ),
+                    }
         else:
             if sub_model in banned_legacy or is_banned_fn(sub_model, registry):
                 return {

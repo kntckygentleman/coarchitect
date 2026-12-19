@@ -181,7 +181,7 @@ class AuditAndReferenceGateTests(unittest.TestCase):
 
     def test_06_modular_kernel_wirehead_packages_and_module_size_ceiling(self) -> None:
         import anti_wirehead  # noqa: E402
-        from kernel import audit_chain, cli, constants, post_tool, pre_tool, security_and_locks, session_and_stop  # noqa: E402
+        from kernel import audit_chain, cli, constants, outbound_gate, post_tool, pre_tool, security_and_locks, session_and_stop  # noqa: E402
         from wirehead import js_lint, mutation_runner, static_lint  # noqa: E402
 
         self.assertIs(core_hooks.evaluate_base_pre_tool_use, pre_tool.evaluate_base_pre_tool_use)
@@ -189,6 +189,7 @@ class AuditAndReferenceGateTests(unittest.TestCase):
         self.assertIs(core_hooks.dispatch_hook_cli, cli.dispatch_hook_cli)
         self.assertIs(core_hooks.simulate_edit_file, security_and_locks.simulate_edit_file)
         self.assertIs(core_hooks.GENESIS_HASH, constants.GENESIS_HASH)
+        self.assertTrue(callable(outbound_gate.evaluate_outbound_comms_pre_tool_gate))
         self.assertTrue(callable(post_tool.handle_post_tool_use))
         self.assertTrue(callable(session_and_stop.evaluate_operational_stop))
         self.assertIs(anti_wirehead.lint_test_source, static_lint.lint_test_source)

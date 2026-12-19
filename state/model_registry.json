@@ -1,28 +1,41 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-12-13",
+  "updated_at": "2026-12-18",
   "slots": {
     "slot_0_mechanical": {
-      "default": "gemini-4-hydrogen-low",
+      "default": "gemini-helium-low",
       "allowed": [
+        "gemini-helium-low",
+        "gemini-4-helium-low",
         "gemini-4-hydrogen-low",
         "haiku",
         "claude-haiku"
       ],
-      "api_model": "gemini-4-hydrogen",
-      "role": "Fast mechanical utility, comms triage summaries, deterministic CLI scripts, and Round 2+ diff checks"
+      "api_model": "gemini-helium",
+      "fallback_api_model": "gemini-4-hydrogen",
+      "role": "Fast mechanical utility, comms triage summaries, deterministic CLI scripts, and Round 2+ diff checks (Hydrogen Low fallback)"
     },
     "slot_1_workhorse": {
-      "default": "gemini-4-hydrogen-medium",
+      "default": "gemini-helium-high",
       "allowed": [
+        "gemini-helium-medium",
+        "gemini-helium-high",
+        "gemini-helium-xhigh",
+        "gemini-helium-tiered-high",
+        "gemini-4-helium-medium",
+        "gemini-4-helium-high",
+        "gemini-4-helium-xhigh",
         "gemini-4-hydrogen-medium",
         "gemini-4-hydrogen-high",
         "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-tiered-high",
+        "gemini-4-hydrogen-tiered-xhigh",
         "sonnet",
         "claude-sonnet"
       ],
-      "api_model": "gemini-4-hydrogen",
-      "role": "Daily interactive engineering, domain drafting, and Round 1 /iterate or /council panels"
+      "api_model": "gemini-helium",
+      "fallback_api_model": "gemini-4-hydrogen",
+      "role": "Daily 1M interactive engineering, Orchestrator executor, domain drafting, and Round 1 /iterate or /council panels (Hydrogen 1M fallback)"
     },
     "slot_2_engineer": {
       "default": "gemini-4-neon-high",
@@ -84,6 +97,10 @@
     "flash",
     "flash_lite",
     "pro",
+    "argon",
+    "gemini-4-argon",
+    "gemini-3.5-*",
+    "gemini-3.*",
     "gemini-3.8-*",
     "gemini-2.*",
     "gemini-1.*",

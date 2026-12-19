@@ -164,6 +164,11 @@ class FaultInjectionBenchmarkTests(unittest.TestCase):
             no_sha_data["staged_replies"]["RPL-abc123"]["user_input_sha256"] = ""
             with patched_attr(core_hooks, "_user_input_authorizes_command", lambda *_a: True):
                 with patched_attr(core_hooks, "_load_epistemic_manifest", lambda _p: no_sha_data):
+                    probe()
+            prior_sha_data = json.loads(json.dumps(m_data))
+            prior_sha_data["staged_replies"]["RPL-abc123"]["user_input_sha256"] = "prior_turn_sha_0000"
+            with patched_attr(core_hooks, "_user_input_authorizes_command", lambda *_a: True):
+                with patched_attr(core_hooks, "_load_epistemic_manifest", lambda _p: prior_sha_data):
                     self.assertTrue(_assert_killed(probe))
 
     def test_04_mutant_occ_read_before_write_bypass_killed(self) -> None:

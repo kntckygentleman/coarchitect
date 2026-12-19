@@ -19,6 +19,7 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from _fixtures import (  # noqa: E402
+    REPO_ROOT,
     base_locked,
     copy_minimal_workspace,
     core_hooks,
@@ -680,6 +681,77 @@ class SecurityAndCommsGateTests(unittest.TestCase):
             triage_out = json.loads(buf.getvalue())
             self.assertEqual(triage_out["count"], 1)
             self.assertIn("Meet at noon?", triage_out["digest"])
+
+    def test_16_gemini_helium_slot_classification_and_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            rels, locked = base_locked(ws)
+            reg = core_hooks._load_model_registry(str(REPO_ROOT))
+            self.assertEqual(core_hooks._resolve_slot_model("slot_0_mechanical", reg), "gemini-helium-low")
+            self.assertEqual(core_hooks._resolve_slot_model("slot_0_mechanical", {"slots": {}}), "gemini-helium-low")
+            self.assertEqual(core_hooks._resolve_slot_model("slot_1_workhorse", reg), "gemini-helium-high")
+            self.assertEqual(reg["slots"]["slot_0_mechanical"]["fallback_api_model"], "gemini-4-hydrogen")
+            self.assertEqual(reg["slots"]["slot_1_workhorse"]["fallback_api_model"], "gemini-4-hydrogen")
+            self.assertEqual(core_hooks._classify_model_slot("gemini-helium-low", reg), "slot_0_mechanical")
+            for m_id in (
+                "gemini-helium-medium",
+                "gemini-helium-high",
+                "gemini-helium-xhigh",
+                "gemini-helium-tiered-high",
+            ):
+                self.assertEqual(core_hooks._classify_model_slot(m_id, reg), "slot_1_workhorse", m_id)
+
+            res_inherit_ok = core_hooks.evaluate_base_pre_tool_use(
+                {
+                    "conversationId": "c-hel",
+                    "modelName": "gemini-helium-high",
+                    "lastUserInput": "Check diff",
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": {"TypeName": "research", "Model": "inherit", "Prompt": "Audit"},
+                    },
+                },
+                workspace_root=str(ws),
+                locked_paths=locked,
+                locked_rel_paths=rels,
+                debug_phrase="[Architect Debug Mode]",
+            )
+            self.assertEqual(res_inherit_ok["decision"], "allow")
+
+            res_sw_ok = core_hooks.evaluate_base_pre_tool_use(
+                {
+                    "conversationId": "c-hel",
+                    "modelName": "gemini-helium-high",
+                    "lastUserInput": "Scan inbox",
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": "triage-worker", "model": "gemini-helium-low"},
+                    },
+                },
+                workspace_root=str(ws),
+                locked_paths=locked,
+                locked_rel_paths=rels,
+                debug_phrase="[Architect Debug Mode]",
+            )
+            self.assertEqual(res_sw_ok["decision"], "allow")
+
+            res_sw_deny = core_hooks.evaluate_base_pre_tool_use(
+                {
+                    "conversationId": "c-hel",
+                    "modelName": "gemini-helium-high",
+                    "lastUserInput": "Scan inbox",
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": "triage-worker", "model": "gemini-helium-high"},
+                    },
+                },
+                workspace_root=str(ws),
+                locked_paths=locked,
+                locked_rel_paths=rels,
+                debug_phrase="[Architect Debug Mode]",
+            )
+            self.assertEqual(res_sw_deny["decision"], "deny")
+            self.assertIn("slot_0_mechanical", res_sw_deny["reason"])
 
 
 if __name__ == "__main__":

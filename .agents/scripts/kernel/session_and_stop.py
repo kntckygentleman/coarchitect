@@ -9,13 +9,14 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .audit_chain import _load_epistemic_manifest
+from .audit_chain import _load_epistemic_manifest, append_locked_audit_entry, resolve_manifest_path
 from .constants import (
     CONTRAST_FRAME_RE,
     DANGLING_REPLY_TTL_SECONDS,
     MD_FENCE_BLOCK_RE,
     MD_INLINE_CODE_RE,
     PSEUDO_WEIGHT_RE,
+    SPOKEN_BACKTICK_LIMITS,
     SPOKEN_MACHINE_PSYCH_RE,
     SPOKEN_OVEREXPLAIN_TAKEAWAY_RE,
     SPOKEN_SERVILE_CLOSER_RE,
@@ -30,9 +31,10 @@ from .constants import (
     WORKSPACE_ROOT,
     _META_BLOCK_RE,
     _USER_TAG_RE,
+    _extract_gate_id,
     now_local,
 )
-from .security_and_locks import file_sha256_and_size, lint_markdown_slop
+from .security_and_locks import file_sha256_and_size, git_head_short, lint_markdown_slop
 
 _SPOKEN_MD_TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
 _SPOKEN_BLOCKQUOTE_LINE_RE = re.compile(r"^\s*>.*$", re.MULTILINE)
@@ -41,6 +43,9 @@ _SPOKEN_QUOTED_SPAN_RE = re.compile(
     r"|(?:(?<=^)|(?<=[\s(\[{]))(?:'[^'\n]{2,200}'|\u2018[^\u2019\n]{2,200}\u2019)(?=$|[\s.,!?;:)\]}])"
 )
 _VOICE_ANCHOR_LINE_RE = re.compile(r"^\s*(?:bad|good)\s*(?:\([^)]*\))?\s*:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+_SPOKEN_MD_LINK_TARGET_RE = re.compile(r"\]\([^)\n]+\)")
+_SPOKEN_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_SPOKEN_WORD_RE = re.compile(r"\S+")
 _USER_ECHO_WORD_RE = re.compile(r"[A-Za-z]{4,}")
 
 
@@ -101,7 +106,7 @@ def check_session_start_anomalies(
     now_val = now_local(tz_name)
     cutoff_24h = now_val - timedelta(seconds=DANGLING_REPLY_TTL_SECONDS)
 
-    m_data = _load_epistemic_manifest(os.path.join(workspace_root, "state", "epistemic_manifest.json"))
+    m_data = _load_epistemic_manifest(resolve_manifest_path(workspace_root))
     for sec_inc in (m_data.get("security_incidents") or [])[-5:]:
         if isinstance(sec_inc, dict) and not sec_inc.get("acknowledged"):
             try:
@@ -114,6 +119,20 @@ def check_session_start_anomalies(
                     )
             except ValueError:
                 pass
+
+    rpl_map = m_data.get("staged_replies") or {}
+    if isinstance(rpl_map, dict):
+        for rpl_id, r_info in sorted(rpl_map.items()):
+            if not isinstance(r_info, dict):
+                continue
+            if r_info.get("status") in ("SENDING", "SEND_UNKNOWN"):
+                alerts.append(
+                    f"In-flight or unknown-outcome outbound draft: {rpl_id} ({r_info.get('status')}) -> inspect via outbound_comms_gate.py list-staged."
+                )
+            elif bool(r_info.get("dropped_in_flight")):
+                alerts.append(
+                    f"Outbound draft transmitted after mid-flight drop: {rpl_id} (SENT, dropped_in_flight=true) -> acknowledge via outbound_comms_gate.py drop-staged --approval-id {rpl_id}."
+                )
 
     cutoff_7d = now_val.timestamp() - (7 * 24 * 3600)
     for err_rel in ("state/hook_errors.log", "state/audit_corrupt.jsonl"):
@@ -252,14 +271,102 @@ def _read_stop_transcript_steps(transcript_path: str) -> list[dict[str, Any]]:
     return steps
 
 
+def check_spoken_backtick_density(
+    reply_text: str,
+    *,
+    max_spans: int | None = None,
+    max_ratio: float | None = None,
+) -> str | None:
+    """Check conversational prose outside code fences, tables, blockquotes, quotes, and link targets for backtick overload."""
+    cleaned = MD_FENCE_BLOCK_RE.sub(" ", reply_text or "")
+    cleaned = _SPOKEN_MD_TABLE_LINE_RE.sub(" ", cleaned)
+    cleaned = _SPOKEN_BLOCKQUOTE_LINE_RE.sub(" ", cleaned)
+    cleaned = _SPOKEN_QUOTED_SPAN_RE.sub(" ", cleaned)
+    cleaned = _SPOKEN_MD_LINK_TARGET_RE.sub("]", cleaned)
+    spans = _SPOKEN_INLINE_CODE_RE.findall(cleaned)
+    span_count = len(spans)
+    floor, default_ratio, default_max_spans = SPOKEN_BACKTICK_LIMITS
+    eff_max_spans = default_max_spans if max_spans is None else int(max_spans)
+    eff_max_ratio = default_ratio if max_ratio is None else float(max_ratio)
+    eff_floor = (
+        max(0, eff_max_spans - 1)
+        if (max_spans is not None and eff_max_spans <= floor and max_ratio is not None)
+        else min(floor, eff_max_spans)
+    )
+    if span_count <= eff_floor:
+        return None
+    unwrapped = _SPOKEN_INLINE_CODE_RE.sub(r"\1", cleaned)
+    word_count = len(_SPOKEN_WORD_RE.findall(unwrapped))
+    ratio = span_count / max(word_count, 1)
+    if span_count > eff_max_spans or ratio > eff_max_ratio:
+        pct = round(ratio * 100.0, 1)
+        return (
+            f"Inline backtick overload ({span_count} code spans across {word_count} prose words, "
+            f"{pct}% density; cap is <={eff_max_spans} spans and <={int(eff_max_ratio * 100)}%). "
+            "Lead with plain English and move file or symbol inventories into artifacts, tables, or fenced code blocks"
+        )
+    return None
+
+
+def record_passive_voice_audit(
+    ws_root: str,
+    ws_name: str,
+    payload: dict[str, Any],
+    reasons: list[str],
+    *,
+    tag: str = "OPERATIONAL VOICE & JARGON AUDIT",
+    audit_log_path: str | None = None,
+    tz_name: str | None = None,
+) -> dict[str, Any] | None:
+    """Append a non-blocking VOICE_LINT warning to state/audit_log.jsonl without forcing a duplicate reply."""
+    if not reasons:
+        return None
+    abs_ws = os.path.abspath(ws_root)
+    if not audit_log_path and not os.path.isdir(abs_ws):
+        return None
+    target_log = audit_log_path or os.path.join(abs_ws, "state", "audit_log.jsonl")
+    try:
+        summary = f"{tag}: " + "; ".join(reasons)
+        entry_core = {
+            "ts": now_local(tz_name).isoformat(timespec="seconds"),
+            "conv_id": str(payload.get("conversationId") or "local")[:12],
+            "step_idx": payload.get("stepIdx"),
+            "category": "VOICE_LINT",
+            "tool": "Stop",
+            "target": ws_name,
+            "gate_id": _extract_gate_id(summary),
+            "summary": summary,
+            "status": "WARN",
+            "model": str(payload.get("modelName") or "").strip(),
+            "sha256_before": None,
+            "sha256_after": None,
+            "bytes_after": None,
+            "mutated": False,
+            "git_head": git_head_short(abs_ws),
+        }
+        return append_locked_audit_entry(target_log, entry_core, tz_name=tz_name)
+    except Exception as exc:
+        try:
+            err_p = os.path.join(abs_ws, "state", "hook_errors.log")
+            os.makedirs(os.path.dirname(err_p), exist_ok=True)
+            with open(err_p, "a", encoding="utf-8") as ef:
+                ef.write(f"[{now_local(tz_name).isoformat(timespec='seconds')}] Stop passive audit error: {exc}\n")
+        except OSError:
+            pass
+        return None
+
+
 def evaluate_operational_stop(
     payload: dict[str, Any],
     *,
     workspace_root: str = WORKSPACE_ROOT,
     debug_phrase: str = "[Architect Debug Mode]",
     pared_spoken_slop: bool = False,
+    passive_audit: bool | None = None,
+    audit_log_path: str | None = None,
+    tz_name: str | None = None,
 ) -> dict[str, Any]:
-    """Stateless single-retry Stop filter blocking unprompted typology jargon and spoken prose slop."""
+    """Stateless single-retry Stop filter (or opt-in passive VOICE_LINT logger) for spoken prose slop."""
     last_user_input = str(payload.get("lastUserInput") or payload.get("prompt") or "")
     if debug_phrase and last_user_input.lstrip().lower().startswith(debug_phrase.lower()):
         return {"decision": "stop"}
@@ -358,6 +465,9 @@ def evaluate_operational_stop(
                 )
             if SPOKEN_OVEREXPLAIN_TAKEAWAY_RE.search(unquoted_prose):
                 veto_reasons.append("Moralizing takeaway tail detected (stop once the concrete point lands)")
+            bt_err = check_spoken_backtick_density(reply_text)
+            if bt_err:
+                veto_reasons.append(bt_err)
         if SPOKEN_MACHINE_PSYCH_RE.search(unquoted_prose):
             veto_reasons.append("Machine/circuit metaphor applied to human psychology detected")
         if SPOKEN_SYCOPHANTIC_OPENER_RE.search(prose_only):
@@ -368,6 +478,22 @@ def evaluate_operational_stop(
             veto_reasons.append("Customer-service sign-off detected (stop cleanly when finished)")
 
     if veto_reasons:
+        use_passive = (
+            passive_audit
+            if passive_audit is not None
+            else (os.environ.get("COARCHITECT_STOP_MODE", "").strip().lower() == "passive")
+        )
+        if use_passive:
+            ws_name = os.path.basename(os.path.abspath(workspace_root).rstrip("/")) or "workspace"
+            record_passive_voice_audit(
+                workspace_root,
+                ws_name,
+                payload,
+                veto_reasons,
+                audit_log_path=audit_log_path,
+                tz_name=tz_name,
+            )
+            return {"decision": "stop"}
         return {
             "decision": "continue",
             "reason": (

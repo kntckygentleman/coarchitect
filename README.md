@@ -20,8 +20,8 @@ Co-Architect enforces operational boundaries in local Python code before an assi
 ## Four-Layer Control Stack
 
 1. Layer 1 (Python Hook Kernel, `<35 ms`): Isolates `.env`, `.mcp.json`, and SSH keys, firewalls shell commands, enforces `OCC` read locks, quarantines tainted turns, blocks weak or eroded test edits, and filters prose slop inside `.agents/scripts/core_hooks.py` and `.agents/scripts/kernel/`.
-2. Layer 2 (Token Economics): Condenses raw logs and messages in `slot_0_mechanical` workers (`<= 200` words with sender register cues preserved via `outbound-comms-gate`) before escalating coding (`slot_1_workhorse`, `slot_2_engineer`) or high-risk audits (`slot_3_architect`).
-3. Layer 3 (Cross-IDE Portability & Storage): Shares one hook engine across Antigravity, Claude Code (`exit 2`), Cursor, Codex, and local Git `pre-commit` hooks, paired with selectable `local`, `obsidian`, `notion`, `gdrive`, `sql`, `notebooklm`, or `custom` canonical storage.
+2. Layer 2 (Token Economics): Condenses raw logs and messages in disposable `slot_0_mechanical` workers (defaulting to `gemini-helium-low` with Hydrogen and Haiku fallbacks) before escalating coding (`slot_1_workhorse`, `slot_2_engineer`) or high-risk audits (`slot_3_architect`).
+3. Layer 3 (Cross-IDE Portability & Storage): Shares one hook engine across Antigravity (with opt-in passive `VOICE_LINT` auditing for streaming UIs), Claude Code (`exit 2`), Cursor, Codex, and local Git `pre-commit` hooks, paired with selectable `local`, `obsidian`, `notion`, `gdrive`, `sql`, `notebooklm`, or `custom` canonical storage.
 4. Layer 4 (Anti-Sycophancy Calibration): Keeps optional persona calibration (`--calibrate`) and seven blind `/council` review lenses cleanly subordinate to Layers 1 through 3.
 
 ## Five-Minute Quickstart

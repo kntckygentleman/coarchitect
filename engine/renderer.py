@@ -31,6 +31,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/constants.py",
     ".agents/scripts/kernel/security_and_locks.py",
     ".agents/scripts/kernel/audit_chain.py",
+    ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/post_tool.py",
     ".agents/scripts/kernel/session_and_stop.py",
@@ -246,6 +247,25 @@ Operator is {op['name']} (`{op['mbti']} {op['enneagram']} {op['instincts']}` | `
 """
 
 
+def _load_renderer_slot_labels() -> tuple[str, str, str, str]:
+    reg_p = Path(__file__).resolve().parents[1] / "state" / "model_registry.json"
+    s0_def, s0_fb = "gemini-helium-low", "gemini-4-hydrogen-low"
+    s1_def, s1_fb = "gemini-helium-high", "gemini-4-hydrogen"
+    if reg_p.is_file():
+        try:
+            reg = json.loads(reg_p.read_text(encoding="utf-8"))
+            slots = reg.get("slots") or {}
+            s0 = slots.get("slot_0_mechanical") or {}
+            s1 = slots.get("slot_1_workhorse") or {}
+            s0_def = str(s0.get("default") or s0_def)
+            s0_fb = str(s0.get("fallback_api_model") or s0_fb)
+            s1_def = str(s1.get("default") or s1_def)
+            s1_fb = str(s1.get("fallback_api_model") or s1_fb)
+        except Exception:
+            pass
+    return s0_def, s0_fb, s1_def, s1_fb
+
+
 def render_routing_matrix_md(
     host_info: dict[str, Any],
     today_iso: str,
@@ -255,6 +275,7 @@ def render_routing_matrix_md(
 ) -> str:
     ssot_key, ssot_spec, resolved_target = _resolve_ssot_spec(ssot_backend, ssot_target)
     ssot_line = ssot_spec["routing_line"].format(target=resolved_target)
+    s0_def, s0_fb, s1_def, s1_fb = _load_renderer_slot_labels()
     return f"""# SLOT-BASED MODEL & TOOL ROUTING MATRIX
 **Last Updated:** {today_iso} | **Verification:** `audit_log.py tokens` | **Line Cap:** 100
 
@@ -262,8 +283,8 @@ def render_routing_matrix_md(
 
 | Slot | Default Pool | Operational Role |
 | :--- | :--- | :--- |
-| `slot_0_mechanical` | `gemini-4-hydrogen-low` / `haiku` | Triage workers, CLI checks, telemetry, Round 2+ `/iterate` diffs |
-| `slot_1_workhorse` | `gemini-4-hydrogen-medium` / `sonnet` | Daily engineering, domain drafting, Round 1 `/iterate` and `/council` |
+| `slot_0_mechanical` | `{s0_def}` / `{s0_fb}` fallback / `haiku` | Triage workers, CLI checks, telemetry, Round 2+ `/iterate` diffs |
+| `slot_1_workhorse` | `{s1_def}` (1M) / `{s1_fb}` fallback / `sonnet` | Daily engineering, Orchestrator executor, domain drafting, Round 1 `/iterate` and `/council` |
 | `slot_2_engineer` | `gemini-4-neon-high` | Multi-file refactors and two-phase planner/executor builds |
 | `slot_3_architect` | `gemini-4-carbon-high` / `opus` | Security boundaries, root-cause audits, and high-stakes architecture reviews |
 | `slot_qc_independent` | `claude-opus-5-5-high` | External non-Gemini verification pool and quota failover |
@@ -368,10 +389,12 @@ def render_workspace_config_json(
     ssot_target: str = "",
     platforms: tuple[str, ...] | list[str] = (),
     locked_rel_paths: tuple[str, ...] | list[str] | None = None,
+    stop_voice_mode: str = "active",
 ) -> str:
     op = spec["operator"]
     arch = spec["architect"]
     ssot_key, _, resolved_target = _resolve_ssot_spec(ssot_backend, ssot_target)
+    mode_val = stop_voice_mode if stop_voice_mode in ("active", "passive") else "active"
     cfg = {
         "schema_version": 2,
         "bootstrapped_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -390,6 +413,7 @@ def render_workspace_config_json(
         "ssot_target": resolved_target,
         "kortex_account": kortex_account.strip(),
         "default_notebook_id": default_notebook_id.strip(),
+        "stop_voice_mode": mode_val,
         "locked_rel_paths": list(locked_rel_paths) if locked_rel_paths is not None else list(LOCKED_WORKSPACE_REL_PATHS),
         "state_files_to_audit": DEFAULT_STATE_FILE_SPECS,
     }

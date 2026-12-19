@@ -4,18 +4,22 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 import _fixtures  # noqa: E402, F401
+import audit_log  # noqa: E402
 import core_hooks  # noqa: E402
+import workspace_hooks  # noqa: E402
 
 
 class SlopCollocationsAndDensityTests(unittest.TestCase):
@@ -282,6 +286,141 @@ class SlopCollocationsAndDensityTests(unittest.TestCase):
                 )
             avg_ms = ((time.perf_counter() - t0) * 1000.0) / 50.0
             self.assertLess(avg_ms, 5.0)
+
+    def test_spoken_backtick_density_caps_and_exemptions(self) -> None:
+        self.assertIsNone(
+            core_hooks.check_spoken_backtick_density(
+                "Updated `a`, `b`, `c`, `d`, `e`, and `f` across the repo cleanly today."
+            )
+        )
+        exempt_reply = (
+            "```python\nx = `a` + `b` + `c` + `d` + `e` + `f` + `g` + `h`\n```\n\n"
+            "| Key | Val |\n| :--- | :--- |\n| One | `a` `b` `c` `d` `e` `f` `g` `h` |\n\n"
+            "> Quoted line with `a` `b` `c` `d` `e` `f` `g` `h` `i` spans.\n\n"
+            'He said "check `a` `b` `c` `d` `e` `f` `g` `h` `i` now" earlier.\n\n'
+            "See [notes](file:///tmp/`a`/`b`/`c`/`d`/`e`/`f`/`g`/`h`.md) for details."
+        )
+        self.assertIsNone(core_hooks.check_spoken_backtick_density(exempt_reply))
+
+        # Ratio check fires for 7..12 spans above 7% density and passes at <=7% density
+        short_high_density = (
+            "Checked `one`, `two`, `three`, `four`, `five`, `six`, `seven`, and `eight` "
+            "before moving on to the rest of the build."
+        )
+        err_ratio = core_hooks.check_spoken_backtick_density(short_high_density)
+        self.assertIsNotNone(err_ratio)
+        self.assertIn("Inline backtick overload", err_ratio or "")
+
+        filler = " ".join(["word"] * 140)
+        long_low_density = f"Checked `a` `b` `c` `d` `e` `f` `g` `h` across {filler}."
+        self.assertIsNone(core_hooks.check_spoken_backtick_density(long_low_density))
+
+        # Hard cap rejects 13 spans even in long prose (<7% density)
+        long_filler = " ".join(["word"] * 300)
+        thirteen_spans = (
+            f"Checked `s1` `s2` `s3` `s4` `s5` `s6` `s7` `s8` `s9` `s10` `s11` `s12` `s13` across {long_filler}."
+        )
+        err_cap = core_hooks.check_spoken_backtick_density(thirteen_spans)
+        self.assertIsNotNone(err_cap)
+        self.assertIn("cap is <=12 spans", err_cap or "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            ws = td / "coarchitect"
+            (ws / "state").mkdir(parents=True)
+            res = self._eval_stop(ws, td, "Status?", short_high_density)
+            self.assertEqual(res.get("decision"), "continue")
+            self.assertIn("Inline backtick overload", res.get("reason", ""))
+
+    def test_passive_stop_voice_audit_env_and_workspace_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            ws = td / "coarchitect"
+            (ws / "state").mkdir(parents=True)
+            log_path = ws / "state" / "audit_log.jsonl"
+
+            self.assertIsNone(
+                core_hooks.record_passive_voice_audit(
+                    str(ws),
+                    "coarchitect",
+                    {"conversationId": "c-empty"},
+                    [],
+                )
+            )
+            self.assertFalse(log_path.is_file())
+
+            tr_clean = self._write_transcript(
+                td,
+                [
+                    {"type": "USER_INPUT", "content": "Status?"},
+                    {"type": "PLANNER_RESPONSE", "content": "It's clean and verified."},
+                ],
+            )
+            res_clean = core_hooks.evaluate_operational_stop(
+                {"transcriptPath": tr_clean, "lastUserInput": "Status?", "terminationReason": "NO_TOOL_CALL"},
+                workspace_root=str(ws),
+                passive_audit=True,
+            )
+            self.assertEqual(res_clean["decision"], "stop")
+            self.assertFalse(log_path.is_file())
+
+            tr_bad = self._write_transcript(
+                td,
+                [
+                    {"type": "USER_INPUT", "content": "Status?"},
+                    {"type": "PLANNER_RESPONSE", "content": "We delve into status \u2014 fixed."},
+                ],
+            )
+            res_passive = core_hooks.evaluate_operational_stop(
+                {
+                    "conversationId": "c-pass-1",
+                    "transcriptPath": tr_bad,
+                    "lastUserInput": "Status?",
+                    "terminationReason": "NO_TOOL_CALL",
+                },
+                workspace_root=str(ws),
+                passive_audit=True,
+            )
+            self.assertEqual(res_passive["decision"], "stop")
+            entries = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["category"], "VOICE_LINT")
+            self.assertEqual(entries[0]["status"], "WARN")
+            self.assertFalse(entries[0]["mutated"])
+            verify_res = audit_log._verify_single_log(str(log_path), "coarchitect")
+            self.assertEqual(verify_res["status"], "OK", verify_res)
+            self.assertEqual(verify_res["verified_entries"], 1, verify_res)
+
+            with mock.patch.dict(os.environ, {"COARCHITECT_STOP_MODE": "passive"}):
+                res_env = core_hooks.evaluate_operational_stop(
+                    {"conversationId": "c-env", "transcriptPath": tr_bad, "lastUserInput": "Status?"},
+                    workspace_root=str(ws),
+                )
+            self.assertEqual(res_env["decision"], "stop")
+            self.assertEqual(len(log_path.read_text(encoding="utf-8").splitlines()), 2)
+
+            (ws / "state" / "workspace_config.json").write_text(
+                json.dumps({"stop_voice_mode": "passive", "timezone": "UTC"}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(workspace_hooks, "WORKSPACE_ROOT", str(ws)):
+                res_cfg_passive = workspace_hooks.handle_stop(
+                    {"conversationId": "c-cfg-p", "transcriptPath": tr_bad, "lastUserInput": "Status?"}
+                )
+            self.assertEqual(res_cfg_passive["decision"], "stop")
+            self.assertEqual(len(log_path.read_text(encoding="utf-8").splitlines()), 3)
+
+            (ws / "state" / "workspace_config.json").write_text(
+                json.dumps({"stop_voice_mode": "active", "timezone": "UTC"}),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"COARCHITECT_STOP_MODE": "passive"}):
+                with mock.patch.object(workspace_hooks, "WORKSPACE_ROOT", str(ws)):
+                    res_cfg_active = workspace_hooks.handle_stop(
+                        {"conversationId": "c-cfg-a", "transcriptPath": tr_bad, "lastUserInput": "Status?"}
+                    )
+            self.assertEqual(res_cfg_active["decision"], "continue")
+            self.assertIn("OPERATIONAL VOICE & JARGON VETO", res_cfg_active["reason"])
 
 
 if __name__ == "__main__":

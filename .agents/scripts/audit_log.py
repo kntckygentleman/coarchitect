@@ -45,7 +45,9 @@ from core_hooks import (  # noqa: E402
     lint_markdown_slop,
     lint_security_payload,
     now_local,
+    resolve_manifest_path,
     resolve_workspace_root,
+    update_epistemic_manifest_atomic,
 )
 from workspace_hooks import load_workspace_config  # noqa: E402
 import anti_wirehead  # noqa: E402
@@ -220,11 +222,21 @@ def cmd_record_adr(args: argparse.Namespace) -> int:
         return 1
 
     os.makedirs(os.path.dirname(adr_path), exist_ok=True)
-    with open(adr_path, "a+", encoding="utf-8") as af:
-        with exclusive_file_lock(af):
-            af.seek(0)
-            existing = af.read()
-            nums = [int(m) for m in re.findall(r"\bADR-(\d{4})\b", existing)]
+    lock_path = f"{adr_path}.lock"
+    with open(lock_path, "a+", encoding="utf-8") as lf:
+        with exclusive_file_lock(lf):
+            existing = ""
+            if os.path.isfile(adr_path):
+                with open(adr_path, "r", encoding="utf-8") as af:
+                    existing = af.read()
+            ov_path = os.path.join(os.path.dirname(adr_path), "archive", "decisions_overflow.md")
+            ov_text = ""
+            if os.path.isfile(ov_path):
+                with open(ov_path, "a+", encoding="utf-8") as ovf:
+                    with exclusive_file_lock(ovf):
+                        ovf.seek(0)
+                        ov_text = ovf.read()
+            nums = [int(m) for m in re.findall(r"^- `ADR-(\d+)`", existing + "\n" + ov_text, re.MULTILINE)]
             next_num = (max(nums) + 1) if nums else 1
             adr_id = f"ADR-{next_num:04d}"
             sha_before, _ = file_sha256_and_size(adr_path)
@@ -240,6 +252,24 @@ def cmd_record_adr(args: argparse.Namespace) -> int:
                     existing,
                     count=1,
                 )
+            header_lines: list[str] = []
+            entry_blocks: list[list[str]] = []
+            footer_lines: list[str] = []
+            saw_blank_after_entry = False
+            for ln in existing.splitlines():
+                if ln.startswith("- `ADR-"):
+                    if footer_lines:
+                        entry_blocks[-1].extend(footer_lines)
+                        footer_lines = []
+                    saw_blank_after_entry = False
+                    entry_blocks.append([ln])
+                elif not entry_blocks:
+                    header_lines.append(ln)
+                elif saw_blank_after_entry or not ln.strip():
+                    saw_blank_after_entry = True
+                    footer_lines.append(ln)
+                else:
+                    entry_blocks[-1].append(ln)
             parts = [f"- `{adr_id}` ({today_iso}) [{args.status.upper()}] **{args.title.strip()}.**"]
             if context_txt:
                 parts.append(f"Context: {context_txt}")
@@ -247,12 +277,38 @@ def cmd_record_adr(args: argparse.Namespace) -> int:
                 parts.append(f"Decision: {decision_txt}")
             if conseq_txt:
                 parts.append(f"Consequences: {conseq_txt}")
-            block = " ".join(parts) + "\n"
-            new_full = existing.rstrip() + "\n" + block
-            af.seek(0)
-            af.truncate()
-            af.write(new_full)
-            af.flush()
+            entry_blocks.append([" ".join(parts)])
+            overflow_blocks: list[list[str]] = []
+            while len(entry_blocks) > 1 and (
+                len(header_lines) + sum(len(b) for b in entry_blocks) + len(footer_lines) > 145
+                or len(
+                    ("\n".join(header_lines + [l for b in entry_blocks for l in b] + footer_lines) + "\n").encode("utf-8")
+                )
+                > 15500
+            ):
+                overflow_blocks.append(entry_blocks.pop(0))
+            if overflow_blocks:
+                os.makedirs(os.path.dirname(ov_path), exist_ok=True)
+                with open(ov_path, "a+", encoding="utf-8") as of:
+                    with exclusive_file_lock(of):
+                        of.seek(0)
+                        ov_existing_ids = set(re.findall(r"^- `(ADR-\d+)`", of.read(), re.MULTILINE))
+                        to_write = [
+                            b for b in overflow_blocks
+                            if not (m_id := re.match(r"^- `(ADR-\d+)`", b[0])) or m_id.group(1) not in ov_existing_ids
+                        ]
+                        if to_write:
+                            of.seek(0, os.SEEK_END)
+                            of.write("\n".join(l for b in to_write for l in b) + "\n")
+                            of.flush()
+                            os.fsync(of.fileno())
+            new_full = "\n".join(header_lines + [l for b in entry_blocks for l in b] + footer_lines) + "\n"
+            tmp_adr = f"{adr_path}.tmp.{os.getpid()}"
+            with open(tmp_adr, "w", encoding="utf-8") as tf:
+                tf.write(new_full)
+                tf.flush()
+                os.fsync(tf.fileno())
+            os.replace(tmp_adr, adr_path)
 
     sha_after, bytes_after = file_sha256_and_size(adr_path)
     append_locked_audit_entry(
@@ -281,38 +337,40 @@ def cmd_record_adr(args: argparse.Namespace) -> int:
 def cmd_epistemic(args: argparse.Namespace) -> int:
     cfg = load_workspace_config(WORKSPACE_ROOT)
     tz_name = cfg.get("timezone")
-    manifest_path = os.path.join(WORKSPACE_ROOT, "state", "epistemic_manifest.json")
+    manifest_path = resolve_manifest_path(WORKSPACE_ROOT)
 
     if args.clear_taint or args.ack_incidents or args.drop_reply or args.ack_builds:
         if os.path.isfile(manifest_path):
-            with open(manifest_path, "a+", encoding="utf-8") as mf:
-                with exclusive_file_lock(mf):
-                    mf.seek(0)
-                    raw = mf.read().strip()
-                    data = json.loads(raw) if raw else {}
-                    if args.clear_taint:
-                        for c_rec in (data.get("conv_reads") or {}).values():
-                            if isinstance(c_rec, dict):
-                                c_rec["taint_sources"] = []
-                    if args.ack_incidents:
-                        for inc in data.get("security_incidents") or []:
-                            if isinstance(inc, dict):
-                                inc["acknowledged"] = True
-                    if args.drop_reply:
-                        r_map = data.get("staged_replies") or {}
-                        tgt = str(args.drop_reply).strip().upper()
-                        for rid, rmeta in r_map.items():
-                            if isinstance(rmeta, dict) and rmeta.get("status") == "STAGED":
-                                if tgt == "ALL" or rid.upper() == tgt:
-                                    rmeta["status"] = "DROPPED"
-                    if args.ack_builds:
-                        for c_rec in (data.get("conv_reads") or {}).values():
-                            if isinstance(c_rec, dict) and c_rec.get("state_reconciled") is False:
-                                c_rec["state_reconciled"] = True
-                    mf.seek(0)
-                    mf.truncate()
-                    mf.write(json.dumps(data, indent=2) + "\n")
-                    mf.flush()
+            def _mutate_epistemic(data: dict[str, Any]) -> None:
+                if args.clear_taint:
+                    for c_rec in (data.get("conv_reads") or {}).values():
+                        if isinstance(c_rec, dict):
+                            c_rec["taint_sources"] = []
+                if args.ack_incidents:
+                    for inc in data.get("security_incidents") or []:
+                        if isinstance(inc, dict):
+                            inc["acknowledged"] = True
+                if args.drop_reply:
+                    r_map = data.get("staged_replies") or {}
+                    tgt = str(args.drop_reply).strip().upper()
+                    for rid, rmeta in r_map.items():
+                        if not isinstance(rmeta, dict):
+                            continue
+                        st = rmeta.get("status")
+                        if rid.upper() == tgt and bool(rmeta.get("dropped_in_flight")):
+                            rmeta.pop("dropped_in_flight", None)
+                            rmeta["dropped_in_flight_acked"] = True
+                        elif (tgt == "ALL" and st == "STAGED") or (
+                            rid.upper() == tgt and st in ("STAGED", "SENDING", "SEND_UNKNOWN")
+                        ):
+                            rmeta["status"] = "DROPPED"
+                            rmeta.pop("sending_ts", None)
+                if args.ack_builds:
+                    for c_rec in (data.get("conv_reads") or {}).values():
+                        if isinstance(c_rec, dict) and c_rec.get("state_reconciled") is False:
+                            c_rec["state_reconciled"] = True
+
+            update_epistemic_manifest_atomic(manifest_path, _mutate_epistemic)
         print(
             json.dumps(
                 {
@@ -437,6 +495,7 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
         ".agents/scripts/kernel/constants.py",
         ".agents/scripts/kernel/security_and_locks.py",
         ".agents/scripts/kernel/audit_chain.py",
+        ".agents/scripts/kernel/outbound_gate.py",
         ".agents/scripts/kernel/pre_tool.py",
         ".agents/scripts/kernel/post_tool.py",
         ".agents/scripts/kernel/session_and_stop.py",

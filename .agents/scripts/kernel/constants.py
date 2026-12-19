@@ -213,20 +213,31 @@ SUBAGENT_INHERIT_TAG_RE = re.compile(
 _DEFAULT_MODEL_REGISTRY: dict[str, Any] = {
     "slots": {
         "slot_0_mechanical": {
-            "default": "gemini-4-hydrogen-low",
-            "allowed": ["gemini-4-hydrogen-low", "haiku", "claude-haiku"],
-            "api_model": "gemini-4-hydrogen",
+            "default": "gemini-helium-low",
+            "allowed": ["gemini-helium-low", "gemini-4-helium-low", "gemini-4-hydrogen-low", "haiku", "claude-haiku"],
+            "api_model": "gemini-helium",
+            "fallback_api_model": "gemini-4-hydrogen",
         },
         "slot_1_workhorse": {
-            "default": "gemini-4-hydrogen-medium",
+            "default": "gemini-helium-high",
             "allowed": [
+                "gemini-helium-medium",
+                "gemini-helium-high",
+                "gemini-helium-xhigh",
+                "gemini-helium-tiered-high",
+                "gemini-4-helium-medium",
+                "gemini-4-helium-high",
+                "gemini-4-helium-xhigh",
                 "gemini-4-hydrogen-medium",
                 "gemini-4-hydrogen-high",
                 "gemini-4-hydrogen-xhigh",
+                "gemini-4-hydrogen-tiered-high",
+                "gemini-4-hydrogen-tiered-xhigh",
                 "sonnet",
                 "claude-sonnet",
             ],
-            "api_model": "gemini-4-hydrogen",
+            "api_model": "gemini-helium",
+            "fallback_api_model": "gemini-4-hydrogen",
         },
         "slot_2_engineer": {
             "default": "gemini-4-neon-high",
@@ -273,6 +284,10 @@ _DEFAULT_MODEL_REGISTRY: dict[str, Any] = {
         "flash",
         "flash_lite",
         "pro",
+        "argon",
+        "gemini-4-argon",
+        "gemini-3.5-*",
+        "gemini-3.*",
         "gemini-3.8-*",
         "gemini-2.*",
         "gemini-1.*",
@@ -399,6 +414,7 @@ _META_BLOCK_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _USER_TAG_RE = re.compile(r"</?USER_REQUEST>", re.IGNORECASE)
+SPOKEN_BACKTICK_LIMITS: tuple[int, float, int] = (6, 0.07, 12)
 USER_TYPOLOGY_TOPIC_RE = re.compile(
     r"(?i:\bcognitive\s+functions?\b|\bcognitive\s+stacks?\b|\btypology\b|\bmbti\b|\benneagram\b|"
     r"\bpersonality\s+(?:data|information|info|profiles?|specs?|architecture|notes?)\b|"
@@ -462,7 +478,8 @@ UUID_EXTRACT_RE = re.compile(
     r"\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
     re.IGNORECASE,
 )
-APPROVAL_ID_RE = re.compile(r"\b(RPL-[A-Za-z0-9]{6,12})\b")
+APPROVAL_ID_TOKEN_PAT = r"RPL-[A-Za-z0-9]{6,12}"
+APPROVAL_ID_RE = re.compile(rf"\b({APPROVAL_ID_TOKEN_PAT})\b")
 CALENDAR_ARG_RE = re.compile(r"(?:--calendar|--cal|-c)\s*(?:=|\s+)\s*['\"]?([^\s'\"]+)", re.IGNORECASE)
 GCAL_MUTATE_RE = re.compile(
     r"\bgcalendar\b(?:\s+--?[A-Za-z0-9_-]+(?:=\S+|\s+(?!readonly\b|mutate\b)\S+)?)*\s+"
@@ -488,7 +505,11 @@ GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE = re.compile(
     re.IGNORECASE,
 )
 SMS_AFFIRMATIVE_CONFIRM_RE = re.compile(
-    r"\b(?:yes|yep|yeah|send|approve|approved|ship|go\s+ahead|do\s+it|ok|okay)\b",
+    r"^\s*(?:(?:yes|yep|yeah|ok|okay)[\s,.:;-]+)?(?:please\s+)?"
+    r"(?:send(?:\s+(?:it|that|the\s+(?:draft|reply|email|message)))?"
+    r"|approve(?:\s+(?:it|that))?|approved"
+    r"|go\s+ahead(?:\s+and\s+send(?:\s+it)?)?"
+    r"|ship\s+(?:it|the\s+(?:draft|reply|email|message)))\s*[!.]?\s*$",
     re.IGNORECASE,
 )
 SMS_NEGATIVE_CONFIRM_RE = re.compile(
@@ -644,6 +665,8 @@ def _load_model_registry(workspace_root: str | None = None) -> dict[str, Any]:
 
 def _is_banned_model(model_id: str, registry: dict[str, Any]) -> bool:
     cleaned = str(model_id or "").strip().lower()
+    if cleaned.startswith("models/"):
+        cleaned = cleaned[len("models/") :]
     if not cleaned:
         return False
     patterns = registry.get("banned_legacy_patterns") or ()
@@ -652,7 +675,12 @@ def _is_banned_model(model_id: str, registry: dict[str, Any]) -> bool:
 
 def _resolve_slot_model(slot_name: str, registry: dict[str, Any]) -> str:
     spec = (registry.get("slots") or {}).get(slot_name) or {}
-    return str(spec.get("default") or "gemini-4-hydrogen-low").strip()
+    if spec.get("default"):
+        return str(spec["default"]).strip()
+    fallback_spec = (_DEFAULT_MODEL_REGISTRY.get("slots") or {}).get(slot_name) or {}
+    if fallback_spec.get("default"):
+        return str(fallback_spec["default"]).strip()
+    raise KeyError(f"Unknown model slot: {slot_name!r}")
 
 
 def _all_allowed_models(registry: dict[str, Any]) -> set[str]:
@@ -687,19 +715,22 @@ def _classify_model_slot(model_id: str, registry: dict[str, Any]) -> str | None:
         allowed = [str(m).strip().lower() for m in (spec.get("allowed") or ()) if m]
         if norm in allowed:
             return slot_name
+    if re.match(r"^claude-(?:opus|sonnet)-\d", norm):
+        return "slot_qc_independent"
     if "orchestrator" in norm and "argon" not in norm:
         if "neon" in norm:
             return "slot_2_engineer"
         if "carbon" in norm:
             return "slot_3_architect"
+    is_low_tier = bool(re.search(r"(?:^|[-_./])low(?:$|[-_./])", norm))
+    if "helium" in norm or "hydrogen" in norm or "haiku" in norm:
+        return "slot_0_mechanical" if (is_low_tier or "haiku" in norm) else "slot_1_workhorse"
     for slot_name, spec in slots.items():
         if not isinstance(spec, dict):
             continue
         api_m = str(spec.get("api_model") or "").strip().lower()
         if api_m and norm == api_m:
             return slot_name
-    if "hydrogen" in norm or "haiku" in norm:
-        return "slot_0_mechanical" if ("low" in norm or "haiku" in norm) else "slot_1_workhorse"
     if "sonnet" in norm:
         return "slot_1_workhorse"
     if "neon" in norm:

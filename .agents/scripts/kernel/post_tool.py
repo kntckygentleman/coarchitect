@@ -12,10 +12,14 @@ from .audit_chain import (
     _atomic_stamp_state_cache_date,
     _pop_pre_hash,
     append_locked_audit_entry,
+    resolve_manifest_path,
+    update_epistemic_manifest_atomic,
 )
 from .constants import (
     APPROVAL_ID_RE,
     EXOGENOUS_LOOKUP_TOOLS,
+    GDRIVE_MUTATE_RE,
+    GMAIL_MUTATE_RE,
     KORTEX_MUTATION_TOOLS,
     MAX_EXTERNAL_LOOKUPS,
     MAX_SECURITY_INCIDENTS,
@@ -25,6 +29,7 @@ from .constants import (
     exclusive_file_lock,
     now_local,
 )
+from .outbound_gate import _scan_shell_text, parse_outbound_comms_shell
 from .security_and_locks import (
     _classify_command,
     _classify_exogenous_lookup,
@@ -37,6 +42,176 @@ from .security_and_locks import (
     lint_security_payload,
     normalize_hook_payload,
 )
+
+
+_GMAIL_MUTATE_VERBS = frozenset({
+    "send", "send-with-attachment", "reply", "forward", "send-draft", "create-draft",
+    "update-draft", "delete-draft", "trash", "archive", "mark-read", "mark-unread",
+    "add-label", "remove-label", "create-label", "update-label", "delete-label",
+    "react", "create-reaction", "delete-reaction", "unreact", "thread-modify", "batch-modify",
+})
+_GMAIL_READ_VERBS = frozenset({
+    "readonly", "list", "get", "search", "thread", "threads",
+    "labels", "drafts", "vacation", "profile", "attachment", "url",
+})
+_GDRIVE_MUTATE_VERBS = frozenset({
+    "upload", "create", "create-shortcut", "update", "move", "mv", "rename",
+    "copy", "cp", "delete", "rm", "trash", "untrash", "empty-trash", "mkdir",
+    "share", "remove-permission", "add-comment", "reply-comment", "resolve-comment", "batch",
+})
+_GDRIVE_ID_SCOPED_VERBS = frozenset({
+    "ls", "list", "get", "info", "download", "export", "tree", "count",
+    "permissions", "audit-permissions", "revisions", "capabilities", "url", "list-comments",
+})
+_GDRIVE_READ_VERBS = _GDRIVE_ID_SCOPED_VERBS | frozenset({
+    "readonly", "search", "find", "about", "recent", "starred", "shared-drives", "quota",
+})
+_GDRIVE_SAFE_BOOL_FLAGS = frozenset({"-v", "--verbose", "--quiet", "--json", "--raw"})
+_GDRIVE_SAFE_VALUE_FLAGS = frozenset({
+    "--max", "--limit", "--format", "--out", "--output", "--filter",
+    "--author", "--mentioned", "--assignee", "--fields", "--page-size",
+})
+_NO_ARG_CLI_FLAGS = _GDRIVE_SAFE_BOOL_FLAGS | frozenset({"-h", "--help"})
+_GMAIL_MENTION_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])gmail(?:$|[^A-Za-z0-9_.-])", re.IGNORECASE)
+_GDRIVE_MENTION_RE = re.compile(r"(?:^|[^A-Za-z0-9_.-])gdrive(?:$|[^A-Za-z0-9_.-])", re.IGNORECASE)
+
+
+def _has_unflagged_verb(seg: list[str], idx: int, verbs: frozenset[str] | set[str]) -> bool:
+    for m_pos in range(idx + 1, len(seg)):
+        tok_low = seg[m_pos].lower()
+        if tok_low in verbs:
+            if (
+                m_pos == idx + 1
+                or not seg[m_pos - 1].startswith("-")
+                or "=" in seg[m_pos - 1]
+                or seg[m_pos - 1] in _NO_ARG_CLI_FLAGS
+            ):
+                return True
+    return False
+
+
+def _command_taints_gmail(cmd_line: str, parsed_ob: dict[str, Any]) -> bool:
+    scan = _scan_shell_text(cmd_line)
+    unq = re.sub(r"""['"\\]+""", "", scan["decoded_text"])
+    mentions = bool(_GMAIL_MENTION_RE.search(unq))
+    if not mentions and scan["malformed"]:
+        mentions = bool(_GMAIL_MENTION_RE.search(re.sub(r"""['"\\]+""", "", cmd_line or "")))
+    if not mentions:
+        return False
+    if parsed_ob["had_error"] or scan["malformed"] or scan["had_special_quote"] or scan["has_cmd_subst"]:
+        return True
+    gm_segs = [s for s in parsed_ob["segments"] if any(_GMAIL_MENTION_RE.search(t) for t in s)]
+    if not gm_segs:
+        return False
+    for seg in gm_segs:
+        if len(parsed_ob["segments"]) == 1 and os.path.basename(seg[0]).lower() in ("echo", "printf") and not any(
+            os.path.basename(t).lower() == "gmail" for t in seg[1:]
+        ):
+            continue
+        if any(t == "eval" or re.fullmatch(r"-[A-Za-z]*c", t) or t == "--command" for t in seg):
+            return True
+        idx = next((i for i, t in enumerate(seg) if os.path.basename(t).lower() == "gmail"), -1)
+        if idx < 0:
+            return True
+        tail = [t.lower() for t in seg[idx + 1 :]]
+        if not tail or any(t in _GMAIL_READ_VERBS for t in tail):
+            return True
+        if not _has_unflagged_verb(seg, idx, _GMAIL_MUTATE_VERBS | {"mutate"}):
+            return True
+    return False
+
+
+def _is_valid_drive_id(op: str) -> bool:
+    return (
+        not op.startswith("-")
+        and bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{4,}", op))
+        and any(c.isdigit() for c in op)
+        and any(c.isalpha() for c in op)
+    )
+
+
+def _command_taints_gdrive_inbox(cmd_line: str, parsed_ob: dict[str, Any], uid_low: str) -> bool:
+    scan = _scan_shell_text(cmd_line)
+    unq_low = re.sub(r"""['"\\]+""", "", scan["decoded_text"]).lower()
+    mentions = bool(_GDRIVE_MENTION_RE.search(unq_low))
+    if not mentions and scan["malformed"]:
+        mentions = bool(_GDRIVE_MENTION_RE.search(re.sub(r"""['"\\]+""", "", cmd_line or "").lower()))
+    if not mentions:
+        return False
+    if parsed_ob["had_error"] or scan["malformed"] or scan["had_special_quote"] or scan["has_cmd_subst"]:
+        return True
+    gd_segs = [s for s in parsed_ob["segments"] if any(_GDRIVE_MENTION_RE.search(t.lower()) for t in s)]
+    if not gd_segs:
+        return False
+    for seg in gd_segs:
+        if len(parsed_ob["segments"]) == 1 and os.path.basename(seg[0]).lower() in ("echo", "printf") and not any(
+            os.path.basename(t).lower() == "gdrive" for t in seg[1:]
+        ):
+            continue
+        if any(t == "eval" or re.fullmatch(r"-[A-Za-z]*c", t) or t == "--command" for t in seg):
+            return True
+        idx = next((i for i, t in enumerate(seg) if os.path.basename(t).lower() == "gdrive"), -1)
+        if idx < 0:
+            return True
+        args_tail = seg[idx + 1 :]
+        if "--" in args_tail:
+            return True
+        seg_dyn = (
+            any("$" in t for t in seg)
+            or any(os.path.basename(t).lower() == "xargs" for t in seg[:idx])
+            or any(t == "-" or t.endswith("=-") for t in args_tail)
+        )
+        if seg_dyn:
+            return True
+        pos_toks: list[str] = []
+        saw_filter = False
+        k = idx + 1
+        while k < len(seg):
+            tok = seg[k]
+            if tok.startswith("-"):
+                flag_name = tok.split("=", 1)[0].lower()
+                if flag_name in _GDRIVE_SAFE_BOOL_FLAGS:
+                    if "=" in tok and tok.split("=", 1)[1].lower() not in ("true", "false", "1", "0"):
+                        return True
+                    k += 1
+                elif flag_name in _GDRIVE_SAFE_VALUE_FLAGS:
+                    if flag_name == "--filter":
+                        saw_filter = True
+                    if "=" in tok:
+                        k += 1
+                    elif k + 1 >= len(seg) or seg[k + 1].startswith("-"):
+                        return True
+                    else:
+                        k += 2
+                else:
+                    return True
+                continue
+            pos_toks.append(tok)
+            k += 1
+        tail_low = [t.lower() for t in args_tail]
+        if not any(t in _GDRIVE_READ_VERBS for t in tail_low) and pos_toks:
+            p0 = pos_toks[0].lower()
+            mv = pos_toks[1].lower() if (p0 == "mutate" and len(pos_toks) >= 2) else (p0 if p0 in _GDRIVE_MUTATE_VERBS else "")
+            if mv and mv != "batch" and mv in _GDRIVE_MUTATE_VERBS:
+                continue
+        seg_inbox = any((uid_low in t.lower() or "inbox" in t.lower()) for t in args_tail)
+        if pos_toks and pos_toks[0].lower() == "readonly":
+            pos_toks = pos_toks[1:]
+        if not pos_toks or pos_toks[0].lower() not in _GDRIVE_ID_SCOPED_VERBS:
+            return True
+        verb = pos_toks[0].lower()
+        if saw_filter and verb != "capabilities":
+            return True
+        operands = pos_toks[1:]
+        if verb == "export":
+            scoped = 1 <= len(operands) <= 2 and _is_valid_drive_id(operands[0]) and (
+                len(operands) == 1 or not operands[1].startswith("-")
+            )
+        else:
+            scoped = len(operands) == 1 and _is_valid_drive_id(operands[0])
+        if seg_inbox or not scoped:
+            return True
+    return False
 
 
 def _inspect_response_for_injection(
@@ -93,17 +268,7 @@ def _update_epistemic_manifest(
     ):
         return
     try:
-        os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
-        with open(manifest_path, "a+", encoding="utf-8") as mf:
-            with exclusive_file_lock(mf):
-                mf.seek(0)
-                raw = mf.read().strip()
-                try:
-                    data = json.loads(raw) if raw else {}
-                    if not isinstance(data, dict):
-                        data = {}
-                except json.JSONDecodeError:
-                    data = {}
+        def _apply_update(data: dict[str, Any]) -> None:
 
                 if local_state_mutated or state_file_mutated:
                     data["latest_local_state_mut_ts"] = ts_iso
@@ -130,8 +295,24 @@ def _update_epistemic_manifest(
                 ):
                     conv_map = data.setdefault("conv_reads", {})
                     if len(conv_map) > 64:
-                        keep = list(conv_map.keys())[-32:]
-                        data["conv_reads"] = {k: conv_map[k] for k in keep}
+                        sticky_items = sorted(
+                            (
+                                (str(v.get("updated_at") or ""), k)
+                                for k, v in conv_map.items()
+                                if isinstance(v, dict)
+                                and "INJECTION_DETECTED_IN_RESPONSE" in (v.get("taint_sources") or ())
+                            )
+                        )
+                        sticky_keys = {k for _, k in sticky_items[-128:]}
+                        non_sticky = sorted(
+                            (
+                                (str(v.get("updated_at") or "") if isinstance(v, dict) else "", k)
+                                for k, v in conv_map.items()
+                                if k not in sticky_keys
+                            )
+                        )
+                        keep = sticky_keys | {k for _, k in non_sticky[-32:]}
+                        data["conv_reads"] = {k: conv_map[k] for k in conv_map if k in keep}
                         conv_map = data["conv_reads"]
                     c_entry = conv_map.setdefault(
                         conv_id,
@@ -174,26 +355,19 @@ def _update_epistemic_manifest(
                     if runtime_conformance_ran:
                         c_entry["runtime_conformance"] = True
 
-                if rpl_staged or rpl_sent:
+                if rpl_staged:
+                    from .audit_chain import prune_staged_replies
+
                     rpl_map = data.setdefault("staged_replies", {})
-                    if rpl_staged:
-                        rec_r = rpl_map.get(rpl_staged) if isinstance(rpl_map.get(rpl_staged), dict) else {}
+                    rec_r = rpl_map.get(rpl_staged) if isinstance(rpl_map.get(rpl_staged), dict) else {}
+                    if rec_r.get("status") in (None, "STAGED"):
                         rec_r.setdefault("ts", ts_iso)
                         rec_r["conv_id"] = conv_id
                         rec_r["status"] = "STAGED"
                         if user_input_sha256:
                             rec_r["user_input_sha256"] = user_input_sha256
                         rpl_map[rpl_staged] = rec_r
-                    if rpl_sent:
-                        rec_s = rpl_map.get(rpl_sent) if isinstance(rpl_map.get(rpl_sent), dict) else {"ts": ts_iso}
-                        rec_s["status"] = "SENT"
-                        rec_s["sent_ts"] = ts_iso
-                        rpl_map[rpl_sent] = rec_s
-                    if len(rpl_map) > 64:
-                        active_keys = [k for k, v in rpl_map.items() if isinstance(v, dict) and v.get("status") == "STAGED"]
-                        other_keys = [k for k in rpl_map if k not in active_keys][-32:]
-                        keep_keys = set(active_keys[-32:] + other_keys)
-                        data["staged_replies"] = {k: rpl_map[k] for k in rpl_map if k in keep_keys}
+                    prune_staged_replies(rpl_map)
 
                 if external_lookup:
                     ext_list = data.setdefault("external_lookups", [])
@@ -210,10 +384,8 @@ def _update_epistemic_manifest(
                     data["security_incidents"] = sec_list[-MAX_SECURITY_INCIDENTS:]
 
                 data["updated_at"] = ts_iso
-                mf.seek(0)
-                mf.truncate()
-                mf.write(json.dumps(data, indent=2) + "\n")
-                mf.flush()
+
+        update_epistemic_manifest_atomic(manifest_path, _apply_update)
     except Exception:
         pass
 
@@ -232,7 +404,7 @@ def handle_post_tool_use(
         return {}
 
     audit_log_path = os.path.join(workspace_root, "state", "audit_log.jsonl")
-    manifest_path = os.path.join(workspace_root, "state", "epistemic_manifest.json")
+    manifest_path = resolve_manifest_path(workspace_root)
     pre_hash_path = os.path.join(workspace_root, "state", ".pre_tool_hashes.json")
     err_log_path = os.path.join(workspace_root, "state", "hook_errors.log")
 
@@ -327,13 +499,15 @@ def handle_post_tool_use(
             rpl_snt: str | None = None
             if category == "READ_QUERY" and "gcalendar" in low_cmd:
                 gcal_scope = "partner_or_family" if _gcal_reads_partner_or_shared(cmd_line) else "primary_only"
-            if category == "READ_QUERY" and "outbound_comms_gate.py" in low_cmd:
+            _parsed_ob = parse_outbound_comms_shell(cmd_line)
+            _non_taint = {"stage-reply", "stage-email", "stage-gmail", "send-staged", "drop-staged"}
+            if _parsed_ob["had_error"] and _parsed_ob["mentions_outbound_raw"]:
                 taint_src = "INBOUND_COMMS_TRIAGE"
-            elif category == "READ_QUERY" and re.search(_GMAIL_CMD_HEAD, cmd_line, re.IGNORECASE):
+            elif any(sc not in _non_taint for sc, _ in _parsed_ob["invocations"]):
+                taint_src = "INBOUND_COMMS_TRIAGE"
+            if taint_src is None and _command_taints_gmail(cmd_line, _parsed_ob):
                 taint_src = "GMAIL_INBOUND_EMAIL"
-            elif category == "READ_QUERY" and "gdrive" in low_cmd and (
-                UNTRUSTED_INBOX_ID.lower() in low_cmd or "inbox" in low_cmd
-            ):
+            if taint_src is None and _command_taints_gdrive_inbox(cmd_line, _parsed_ob, UNTRUSTED_INBOX_ID.lower()):
                 taint_src = "GDRIVE_UNTRUSTED_INBOX"
 
             resp_str = (
@@ -344,8 +518,6 @@ def handle_post_tool_use(
             rpl_ids = APPROVAL_ID_RE.findall(f"{cmd_line} {summary} {resp_str}")
             if rpl_ids and category == "STAGE_DRAFT":
                 rpl_stg = rpl_ids[0]
-            elif rpl_ids and category == "EXTERNAL_ACTION" and "send-staged" in low_cmd:
-                rpl_snt = rpl_ids[0]
             sec_inc = _inspect_response_for_injection(ts_iso, conv_id, target[:48], resp_probe) if taint_src else None
             if sec_inc:
                 taint_src = "INJECTION_DETECTED_IN_RESPONSE"

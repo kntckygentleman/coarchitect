@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Callable
 
 from .constants import (
     GENESIS_HASH,
@@ -20,15 +20,97 @@ from .constants import (
 from .security_and_locks import file_sha256_and_size
 
 
+def resolve_manifest_path(workspace_root: str) -> str:
+    override = os.environ.get("COARCHITECT_MANIFEST_PATH", "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    return os.path.join(workspace_root, "state", "epistemic_manifest.json")
+
+
+def _quarantine_corrupt_manifest(manifest_path: str, raw: str, reason: str) -> None:
+    parent = os.path.dirname(manifest_path) or "."
+    try:
+        with open(manifest_path + ".corrupt", "w", encoding="utf-8") as cf:
+            cf.write(raw)
+        with open(os.path.join(parent, "hook_errors.log"), "a", encoding="utf-8") as ef:
+            ef.write(f"[{now_local().isoformat(timespec='seconds')}] Corrupt manifest {manifest_path}: {reason}\n")
+    except OSError:
+        pass
+
+
+def _read_manifest_unlocked(manifest_path: str) -> dict[str, Any]:
+    if not os.path.isfile(manifest_path):
+        return {}
+    raw = ""
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as mf:
+            raw = mf.read()
+    except OSError:
+        return {}
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        _quarantine_corrupt_manifest(manifest_path, raw, f"JSONDecodeError: {exc}")
+        return {}
+    if not isinstance(data, dict):
+        _quarantine_corrupt_manifest(manifest_path, raw, f"expected JSON object, got {type(data).__name__}")
+        return {}
+    return data
+
+
 def _load_epistemic_manifest(manifest_path: str) -> dict[str, Any]:
     if not os.path.isfile(manifest_path):
         return {}
+    parent = os.path.dirname(manifest_path) or "."
+    lock_path = manifest_path + ".lock"
+    if not os.path.isdir(parent):
+        return _read_manifest_unlocked(manifest_path)
     try:
-        with open(manifest_path, "r", encoding="utf-8") as mf:
-            data = json.load(mf)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+        with open(lock_path, "a+", encoding="utf-8") as lf:
+            with exclusive_file_lock(lf):
+                return _read_manifest_unlocked(manifest_path)
+    except OSError:
+        return _read_manifest_unlocked(manifest_path)
+
+
+def update_epistemic_manifest_atomic(
+    manifest_path: str,
+    mutator: Callable[[dict[str, Any]], Any],
+) -> Any:
+    """Read-modify-write epistemic_manifest.json under an exclusive lock using fsync + os.replace."""
+    parent = os.path.dirname(manifest_path) or "."
+    os.makedirs(parent, exist_ok=True)
+    lock_path = manifest_path + ".lock"
+    tmp_path = f"{manifest_path}.tmp.{os.getpid()}"
+    with open(lock_path, "a+", encoding="utf-8") as lf:
+        with exclusive_file_lock(lf):
+            data = _read_manifest_unlocked(manifest_path)
+            result = mutator(data)
+            with open(tmp_path, "w", encoding="utf-8") as tf:
+                tf.write(json.dumps(data, indent=2) + "\n")
+                tf.flush()
+                os.fsync(tf.fileno())
+            os.replace(tmp_path, manifest_path)
+            return result
+
+
+def prune_staged_replies(rpl_map: dict[str, Any]) -> None:
+    """Bound staged_replies above 64 entries while preserving active and unacked mid-flight items."""
+    if len(rpl_map) <= 64:
+        return
+    active_keys = {
+        k
+        for k, v in rpl_map.items()
+        if isinstance(v, dict)
+        and (v.get("status") in ("STAGED", "SENDING", "SEND_UNKNOWN") or bool(v.get("dropped_in_flight")))
+    }
+    hist_keys = [k for k in rpl_map if k not in active_keys][-32:]
+    keep_keys = active_keys | set(hist_keys)
+    for k in list(rpl_map.keys()):
+        if k not in keep_keys:
+            del rpl_map[k]
 
 
 def _record_pre_hash(conv_id: str, step_idx: Any, target_path: str, cache_path: str) -> None:

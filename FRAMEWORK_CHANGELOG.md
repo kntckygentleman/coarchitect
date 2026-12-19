@@ -2,11 +2,23 @@
 
 Public release summary covering Co-Architect deterministic governance, token routing, cross-IDE setup, and testing milestones.
 
+## v2.3.0
+
+Updated default low- and mid-tier routing to Gemini Helium, tightened outbound and swarm security gates, hardened atomic manifest I/O, and added opt-in passive Stop voice auditing:
+
+1. Switched `slot_0_mechanical` to `gemini-helium-low` and `slot_1_workhorse` to `gemini-helium-high` (1M context) with `gemini-4-hydrogen` fallbacks across `state/model_registry.json`, `kernel/constants.py`, and dynamically read labels in `engine/renderer.py`.
+2. Fixed spoken backtick density math (`(6, 0.07, 12)` across `6` free spans, `7%` density up to `12` spans) with blockquote and quoted-span stripping in `check_spoken_backtick_density`.
+3. Added opt-in passive `Stop` auditing via `bootstrap.py build --stop-voice-mode passive`, `COARCHITECT_STOP_MODE=passive`, or `state/workspace_config.json`, preserving existing mode on rebuilds and logging errors to `state/hook_errors.log`.
+4. Unified `epistemic_manifest.json` reads and writes behind `exclusive_file_lock`, atomic `fsync` + `os.replace`, `COARCHITECT_MANIFEST_PATH`, corrupt-file quarantine, and LRU eviction that preserves sticky injection taints and active `STAGED` drafts.
+5. Blocked chained `stage-reply && send-staged` commands, empty `user_input_sha256` sends, unapproved `--transport-cmd` execution, `swarm` debug-header injection, unregistered Claude subagent models, and casual single-draft confirmation false positives.
+6. Added `.pem`/`.key`/`.p12`/`.pfx`/`auth.json` secret-path read blocks, aligned root `AGENTS.md` anti-slop linting, and added ADR overflow rotation into `state/archive/decisions_overflow.md`.
+7. Added `tests/test_v23_hardening.py` plus expanded Gemini Helium, backtick-density, and passive-audit regression tests.
+
 ## v2.2.0
 
 Modularized the governance kernel, anti-wireheading engine, staging promotion, and test suite under a strict 800-line Python module ceiling:
 
-1. Split `.agents/scripts/core_hooks.py` into an acyclic `.agents/scripts/kernel/` package (`constants`, `security_and_locks`, `audit_chain`, `pre_tool`, `post_tool`, `session_and_stop`, `cli`) behind a 108-line lazy facade.
+1. Split `.agents/scripts/core_hooks.py` into an acyclic `.agents/scripts/kernel/` package (`constants`, `security_and_locks`, `audit_chain`, `pre_tool`, `post_tool`, `session_and_stop`, `cli`) behind a thin lazy facade.
 2. Split `.agents/scripts/anti_wirehead.py` into `.agents/scripts/wirehead/` (`js_lint`, `static_lint`, `mutation_runner`) behind a thin facade so `PreToolUse` skips loading the mutation runner.
 3. Added `.agents/scripts/provenance_gate.py` for canonical SHA-256 tree attestation and transactional CAS rollback across `/iterate` promotion (`iterate_stage.py`, `iterate_stage_common.py`, `iterate_stage_apply.py`).
 4. Replaced provider-specific inbox glue with `.agents/skills/outbound-comms-gate/` (`outbound_comms_gate.py`) and enforced the 800-line module-size ceiling inside `audit_log.py harness-audit`.

@@ -9,7 +9,8 @@
 
 ## Core Runtime & Skills
 - [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, and state hydration.
-- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, taint, outbound lock, and anti-slop kernel facade backed by `.agents/scripts/kernel/`.
+- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, taint, outbound lock, spoken backtick density, opt-in passive `VOICE_LINT` Stop logging, and anti-slop kernel facade backed by `.agents/scripts/kernel/`.
+- [state/model_registry.json](state/model_registry.json): Slot-based model defaults (`gemini-helium-low` and `gemini-helium-high` 1M with `fallback_api_model: "gemini-4-hydrogen"` plus cross-IDE aliases).
 - [.agents/scripts/anti_wirehead.py](.agents/scripts/anti_wirehead.py): AST test linter, monotonic assertion ratchet, production backdoor scanner, and sandboxed mutation auditor backed by `.agents/scripts/wirehead/`.
 - [.agents/scripts/provenance_gate.py](.agents/scripts/provenance_gate.py): Canonical SHA-256 tree attestation and atomic CAS promotion with rollback.
 - [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, epistemic manifest, 800-line ceiling, and harness auditor.

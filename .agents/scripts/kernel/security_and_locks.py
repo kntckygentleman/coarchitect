@@ -11,79 +11,24 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .constants import (
-    ACCOUNTLESS_KORTEX_TOOLS,
-    AI_DISCLAIMER_HARD_RE,
-    BANNED_SLOP_TERMS_RE,
-    BENIGN_REDIRECT_RE,
-    BOLD_COLON_BULLET_RE,
-    BULLET_LINE_RE,
-    CONTRAST_FRAME_RE,
-    DANGLING_REPLY_TTL_SECONDS,
-    DEFAULT_KORTEX_ACCOUNT,
-    DENSITY_DIDACTIC_PROCEDURAL_RE,
-    DENSITY_PARTICIPIAL_TAIL_RE,
-    DENSITY_PUFFERY_COPULA_RE,
-    DENSITY_SOFT_BUZZWORD_RE,
-    EMAIL_REDACT_RE,
-    FENCE_BLOCK_RE,
-    GCAL_MUTATE_RE,
-    GDRIVE_MUTATE_RE,
-    GMAIL_MUTATE_RE,
-    HIDDEN_UNICODE_RE,
-    MD_FENCE_BLOCK_RE,
-    MD_INLINE_CODE_RE,
-    PHONE_REDACT_RE,
-    PSEUDO_WEIGHT_RE,
-    QUICK_ADD_REDACT_RE,
-    ROBUST_TECH_EXEMPT_RE,
-    SECRET_FLAG_REDACT_RE,
-    SELF_OBSERVER_ANCHORED_RE,
-    SMS_AFFIRMATIVE_CONFIRM_RE,
-    SMS_NEGATIVE_CONFIRM_RE,
-    STORED_INJECTION_RE,
-    TIER2_SLOP_MIN_HITS,
-    TIER_1_SPEC_DOMAINS,
-    TIER_2_PRACTITIONER_DOMAINS,
-    WORKER_SUBAGENT_TYPES,
-    _GMAIL_CMD_HEAD,
-    _path_is_within,
-    exclusive_file_lock,
+    ACCOUNTLESS_KORTEX_TOOLS, AI_DISCLAIMER_HARD_RE, APPROVAL_ID_RE, APPROVAL_ID_TOKEN_PAT, BANNED_SLOP_TERMS_RE,
+    BENIGN_REDIRECT_RE, BOLD_COLON_BULLET_RE, BULLET_LINE_RE, CONTRAST_FRAME_RE,
+    DANGLING_REPLY_TTL_SECONDS, DEFAULT_KORTEX_ACCOUNT, DENSITY_DIDACTIC_PROCEDURAL_RE,
+    DENSITY_PARTICIPIAL_TAIL_RE, DENSITY_PUFFERY_COPULA_RE, DENSITY_SOFT_BUZZWORD_RE,
+    EMAIL_REDACT_RE, FENCE_BLOCK_RE, GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GMAIL_MUTATE_RE,
+    HIDDEN_UNICODE_RE, MD_FENCE_BLOCK_RE, MD_INLINE_CODE_RE, PHONE_REDACT_RE, PSEUDO_WEIGHT_RE,
+    QUICK_ADD_REDACT_RE, ROBUST_TECH_EXEMPT_RE, SECRET_FLAG_REDACT_RE, SELF_OBSERVER_ANCHORED_RE,
+    SMS_AFFIRMATIVE_CONFIRM_RE, SMS_NEGATIVE_CONFIRM_RE, STORED_INJECTION_RE, TIER2_SLOP_MIN_HITS,
+    TIER_1_SPEC_DOMAINS, TIER_2_PRACTITIONER_DOMAINS, WORKER_SUBAGENT_TYPES, _GMAIL_CMD_HEAD,
+    _path_is_within, exclusive_file_lock,
 )
 
 
 _ALPHA_WORD4_RE = re.compile(r"[A-Za-z]{4,}")
-_LEXICAL_SUFFIXES = (
-    "ically",
-    "istic",
-    "ation",
-    "ment",
-    "ness",
-    "atic",
-    "ing",
-    "ies",
-    "ied",
-    "ly",
-    "ed",
-    "es",
-    "ic",
-    "s",
-    "e",
-    "y",
-)
+_LEXICAL_SUFFIXES = ("ically", "istic", "ation", "ment", "ness", "atic", "ing", "ies", "ied", "ly", "ed", "es", "ic", "s", "e", "y")
 _TIER1_ANCHOR_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("delv",),
-    ("synerg",),
-    ("multifacet",),
-    ("overarch",),
-    ("leverag",),
-    ("testament",),
-    ("tapestr",),
-    ("hygien",),
-    ("unpack",),
-    ("doubl", "click"),
-    ("needl",),
-    ("connectiv", "tissu"),
-    ("north", "star"),
+    ("delv",), ("synerg",), ("multifacet",), ("overarch",), ("leverag",), ("testament",), ("tapestr",),
+    ("hygien",), ("unpack",), ("doubl", "click"), ("needl",), ("connectiv", "tissu"), ("north", "star"),
 )
 
 
@@ -149,7 +94,8 @@ def lint_markdown_slop(
     *,
     exempt_tokens: set[str] | frozenset[str] | None = None,
 ) -> str | None:
-    if not target_path.lower().endswith(".md") or os.path.basename(target_path) in ("human-voice.md", "AGENTS.md"):
+    norm_target = target_path.replace("\\", "/")
+    if not norm_target.lower().endswith(".md") or os.path.basename(norm_target) == "human-voice.md" or norm_target.endswith("/rules/AGENTS.md"):
         return None
     prose = _strip_markdown_code(text)
     if "\u2014" in prose or "\u2013" in prose:
@@ -194,12 +140,9 @@ def _count_markdown_slop_hits(text: str) -> int:
     tier2_hits = _collect_tier2_slop_hits(prose)
     tier2_penalty = len(tier2_hits) if len(tier2_hits) >= TIER2_SLOP_MIN_HITS else 0
     return (
-        prose.count("\u2014")
-        + prose.count("\u2013")
-        + len(PSEUDO_WEIGHT_RE.findall(prose))
-        + len(CONTRAST_FRAME_RE.findall(prose))
-        + len(AI_DISCLAIMER_HARD_RE.findall(prose))
-        + len(BANNED_SLOP_TERMS_RE.findall(prose))
+        prose.count("\u2014") + prose.count("\u2013")
+        + len(PSEUDO_WEIGHT_RE.findall(prose)) + len(CONTRAST_FRAME_RE.findall(prose))
+        + len(AI_DISCLAIMER_HARD_RE.findall(prose)) + len(BANNED_SLOP_TERMS_RE.findall(prose))
         + tier2_penalty
     )
 
@@ -467,11 +410,60 @@ def _shell_targets_locked_path(cmd: str, locked_rel_paths: tuple[str, ...]) -> s
     return None
 
 
-def _user_input_authorizes_command(user_input: str, token: str) -> bool:
+def _user_input_authorizes_command(user_input: str, token: str, case_sensitive: bool = False) -> bool:
     if not user_input or not token:
         return False
-    pat = rf"(?<![A-Za-z0-9_.-]){re.escape(token)}(?![A-Za-z0-9_.-])"
-    return bool(re.search(pat, user_input, re.IGNORECASE))
+    norm = user_input.replace("\u2019", "'").replace("\u2018", "'").replace("\u2014", " - ").replace("\u2013", " - ")
+    pat = rf"(?<![A-Za-z0-9_.-]){re.escape(token)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])"
+    matches = list(re.finditer(pat, norm, 0 if case_sensitive else re.IGNORECASE))
+    if not matches:
+        return False
+    neg_words = (
+        r"(?:do\s+not|don't|dont|can't|cannot|cant|won't|wont|shouldn't|shouldnt|wouldn't|wouldnt"
+        r"|couldn't|couldnt|nevermind|never\s+mind|never|not|no|nope|avoid|without|refuse|abort|skip"
+        r"|keep|leave|cancel|stop|wait|hold\s+off)"
+    )
+    clause_split = rf"(?:[.!?](?=\s|$)|[;\n]+)|(?:,\s+|\band\s+|\bbut\s+)(?={neg_words}\b)"
+    neg_re = re.compile(rf"\b{neg_words}\b", re.IGNORECASE)
+    outer_us_re = re.compile(r"(?<![A-Za-z0-9_])_+|_+(?![A-Za-z0-9_])")
+    sib_re = re.compile(
+        rf"^(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s+)(?:{APPROVAL_ID_TOKEN_PAT}|ALL)\b)*",
+        re.IGNORECASE,
+    )
+    id_list_pat = rf"{APPROVAL_ID_TOKEN_PAT}(?:(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+){APPROVAL_ID_TOKEN_PAT})*"
+    preserve_clause_re = re.compile(
+        rf"^(?:\s*[,.;:!?\n]\s*|\s+)(?:(?:and|or|but)\s+)?(?:please\s+)?"
+        rf"(?:(?:do\s+not|don't|dont|never)\s+(?:touch|drop|drop-staged|send|delete|cancel|clear)"
+        rf"|(?:skip|keep|leave)(?:\s+(?:touch|drop|drop-staged|send|delete|cancel|clear))?)\s+"
+        rf"(?P<ids>{id_list_pat})(?=$|\s*(?:[,.;:!?\n)]|(?:and|or|but)\b))",
+        re.IGNORECASE,
+    )
+    tok_up = token.upper()
+    for m in matches:
+        local_prefix = re.split(clause_split, norm[: m.start()], flags=re.IGNORECASE)[-1]
+        if neg_re.search(outer_us_re.sub(" ", local_prefix)):
+            return False
+        after_raw = norm[m.end() :]
+        sm = sib_re.match(after_raw)
+        sib_span = sm.group(0) if sm else ""
+        tail = after_raw[len(sib_span) :]
+        prior_ids = {
+            x.upper()
+            for x in re.findall(rf"{APPROVAL_ID_TOKEN_PAT}|ALL", norm[m.start() : m.end()] + sib_span, re.IGNORECASE)
+        }
+        if tok_up != "ALL" and "ALL" not in prior_ids:
+            while True:
+                pm = preserve_clause_re.match(tail)
+                if not pm:
+                    break
+                p_ids = {x.upper() for x in re.findall(APPROVAL_ID_TOKEN_PAT, pm.group("ids"), re.IGNORECASE)}
+                rem = tail[pm.end() :]
+                if (p_ids & prior_ids) or not (re.fullmatch(r"[\s.!?;\n)]*", rem) or preserve_clause_re.match(rem)):
+                    break
+                tail = rem
+        if neg_re.search(outer_us_re.sub(" ", tail)):
+            return False
+    return True
 
 
 def apply_kortex_defaults(
@@ -673,7 +665,8 @@ def _check_secret_path(target_path: str, in_debug_mode: bool) -> str | None:
         ):
             return "Secret Isolation Gate: Direct access to '.env' secret files is blocked outside debug mode."
         if (
-            base_c in ("mcp_config.json", ".mcp.json")
+            base_c in ("mcp_config.json", ".mcp.json", "auth.json")
+            or base_c.endswith((".pem", ".key", ".p12", ".pfx"))
             or norm_low.endswith("/.agents/mcp.json")
             or norm_low.endswith("/jetski-standalone-oauth-token")
             or re.search(r"/\.gemini/config/plugins/[^/]+/auth\.json$", norm_low)
@@ -730,19 +723,11 @@ def _is_staged_reply_active(rec: Any, now_dt: datetime) -> bool:
 
 def _record_manifest_user_input_sha(manifest_path: str, user_input_sha: str) -> None:
     try:
-        os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
-        with open(manifest_path, "a+", encoding="utf-8") as mf:
-            with exclusive_file_lock(mf):
-                mf.seek(0)
-                raw = mf.read().strip()
-                data = json.loads(raw) if raw else {}
-                if not isinstance(data, dict):
-                    data = {}
-                data["last_user_input_sha256"] = user_input_sha
-                mf.seek(0)
-                mf.truncate()
-                mf.write(json.dumps(data, indent=2) + "\n")
-                mf.flush()
+        from .audit_chain import update_epistemic_manifest_atomic
+
+        update_epistemic_manifest_atomic(
+            manifest_path, lambda d: d.__setitem__("last_user_input_sha256", user_input_sha)
+        )
     except Exception:
         pass
 

@@ -266,6 +266,7 @@ class TestCoarchitectCriticalGuards(unittest.TestCase):
             ("run_command", {"CommandLine": "rm SYSTEM_PROMPT.md"}, "Core Architecture Lock (Shell Guard)"),
             ("run_command", {"CommandLine": "python3 outbound_comms_gate.py send-staged"}, "requires an explicit approval_id"),
             ("run_command", {"CommandLine": "python3 outbound_comms_gate.py send-staged --approval-id RPL-123456"}, "is not in STAGED state"),
+            ("run_command", {"CommandLine": "python3 outbound_comms_gate.py drop-staged --approval-id bogus"}, "target must be a valid RPL-xxxxxx ID or 'ALL'"),
             ("call_mcp_tool", {"ServerName": "kortex", "ToolName": "create_notebook", "Arguments": {"title": "Bad\u200bTitle"}}, "Invisible Unicode"),
             (
                 "call_mcp_tool",
@@ -292,6 +293,7 @@ class TestCoarchitectCriticalGuards(unittest.TestCase):
             ("invoke_subagent", {"TypeName": "research", "Model": "inherit", "_claude_model": "gemini-3.8-flash", "Prompt": "check"}, "run", "gemini-4-hydrogen-medium", "Legacy model 'gemini-3.8-flash' is banned"),
             ("invoke_subagent", {"TypeName": "research", "Model": "flash", "Prompt": "check"}, "run", "gemini-4-hydrogen-medium", "Legacy model alias 'flash' is banned"),
             ("invoke_subagent", {"TypeName": "research", "Model": "inherit", "Prompt": "check"}, "run", "gemini-3.8-flash", "Parent model 'gemini-3.8-flash' matches a banned legacy pattern"),
+            ("invoke_subagent", {"TypeName": "research", "Model": "gemini-helium-low", "Prompt": "check"}, "run", "gemini-4-hydrogen-medium", "requires Model='inherit'"),
         )
         for tool, args, u_in, model, expected in cases:
             res = self._pre(tool, args, user_input=u_in, model=model)

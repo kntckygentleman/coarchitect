@@ -62,6 +62,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/constants.py",
     ".agents/scripts/kernel/security_and_locks.py",
     ".agents/scripts/kernel/audit_chain.py",
+    ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/post_tool.py",
     ".agents/scripts/kernel/session_and_stop.py",
@@ -257,10 +258,24 @@ def handle_session_start(_payload: dict[str, Any]) -> dict[str, Any]:
 
 def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     cfg = load_workspace_config(WORKSPACE_ROOT)
+    stop_mode = str(cfg.get("stop_voice_mode") or "").strip().lower()
+    if stop_mode and stop_mode not in ("active", "passive"):
+        try:
+            err_p = os.path.join(WORKSPACE_ROOT, "state", "hook_errors.log")
+            os.makedirs(os.path.dirname(err_p), exist_ok=True)
+            with open(err_p, "a", encoding="utf-8") as ef:
+                ef.write(f"Invalid stop_voice_mode {stop_mode!r} in workspace_config.json; falling back to active.\n")
+        except OSError:
+            pass
+    passive_flag: bool | None = (
+        True if stop_mode == "passive" else (False if stop_mode == "active" else None)
+    )
     return evaluate_operational_stop(
         payload,
         workspace_root=WORKSPACE_ROOT,
         debug_phrase=str(cfg.get("debug_phrase") or "[Architect Debug Mode]"),
+        passive_audit=passive_flag,
+        tz_name=cfg.get("timezone"),
     )
 
 

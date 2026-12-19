@@ -17,17 +17,17 @@ Long coding and operations sessions multiply every instruction stored at startup
 
 ## Token Multiplication Math (`Turn-0 x K Steps`)
 
-Every byte loaded in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or always-active `.agents/rules/` files is resent across every tool round trip in a session. Keeping root rules compact while storing step-by-step instructions lazily inside `.agents/skills/*/SKILL.md` keeps baseline context small. When triaging email, chat threads, or long logs, running extraction inside a disposable `slot_0_mechanical` worker prevents 20 KB of noisy text from multiplying by 15 or 20 turns inside an expensive model.
+Every byte loaded in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or always-active `.agents/rules/` files is resent across every tool round trip in a session. Keeping root rules compact, shortening skill YAML frontmatter descriptions, toggling specialized MCP servers on only for the active task, and storing step-by-step instructions lazily inside `.agents/skills/*/SKILL.md` keeps baseline context small. When triaging email, chat threads, or long logs, running extraction inside a disposable `slot_0_mechanical` worker prevents 20 KB of noisy text from multiplying by 15 or 20 turns inside an expensive model.
 
 ## Slot Registry (`state/model_registry.json`)
 
-| Slot Tier | Primary Use | Delegation & Safeguard |
-| :--- | :--- | :--- |
-| `slot_0_mechanical` | Inbox scans, CLI runners, Round 2+ diff verification, 200-word digests | Lowest-cost fast model; terminated immediately after summary |
-| `slot_1_workhorse` | Default coding sessions, domain modeling, Round 1 `/iterate` critiques | Inherits smoothly for subagent workflows |
-| `slot_2_engineer` | Multi-file architecture, deep bug hunts, coordinated implementation passes | Paired two-phase planning and verification |
-| `slot_3_architect` | Core security boundaries, novel research validation, high-stakes `/council` audits | Supports `Model="inherit"` subagents while blocking retired legacy model aliases |
-| `slot_qc_independent` | Cross-family non-promoting second opinion and quota fallback | Pinned to an independent model pool outside primary quota |
+| Slot Tier | Default Pool & Fallbacks | Primary Use | Delegation & Safeguard |
+| :--- | :--- | :--- | :--- |
+| `slot_0_mechanical` | `gemini-helium-low` (`gemini-4-hydrogen-low` / `haiku` fallback) | Inbox scans, CLI runners, Round 2+ diff verification, 200-word digests | Lowest-cost fast model; terminated immediately after summary |
+| `slot_1_workhorse` | `gemini-helium-high` 1M (`gemini-4-hydrogen` / `sonnet` fallback) | Default coding sessions, Orchestrator executor, domain modeling, Round 1 `/iterate` critiques | Inherits smoothly for subagent workflows |
+| `slot_2_engineer` | `gemini-4-neon-high` | Multi-file architecture, deep bug hunts, coordinated implementation passes | Paired two-phase planning and verification |
+| `slot_3_architect` | `gemini-4-carbon-high` (`opus` fallback) | Core security boundaries, novel research validation, high-stakes `/council` audits | Supports `Model="inherit"` subagents while blocking retired legacy model aliases |
+| `slot_qc_independent` | `claude-opus-5-5-high` | Cross-family non-promoting second opinion and quota fallback | Pinned to an independent model pool outside primary quota |
 
 ## Hash-Chained Audit Log and State Caps
 

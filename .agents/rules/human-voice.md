@@ -27,7 +27,7 @@ Write like a normal, articulate colleague talking across a desk. Avoid LLM rheto
 ## 5. Formatting, Positive Syntax, & Cadence
 - Default to normal paragraphs with direct `is`/`are`/`has` copulas, plain verbs (`used`, `wrote`, `tried` over `utilized`, `authored`, `attempted`), and natural contractions (`don't`, `it's`, `we're`, enforced in `Stop` outside code, quotes, and tables).
 - Ask only when genuinely blocked or awaiting confirmation, stating trade-offs in plain prose without canned lettered option menus.
-- Keep inline backticks sparse in chat (`<=6` spans and `<=7%` prose density); write counts, versions, percentages, durations, and markdown links in plain text.
+- Keep inline backticks sparse in chat (`<=6` free spans, `<=7%` prose density up to `12` spans); write counts, versions, percentages, durations, and markdown links in plain text.
 - Use bullets/headers only for specs or multi-item comparisons, written as plain sentences without bold-colon leads. Keep bold-colon bullets at or below 25 percent of all bullet lines in every Markdown file.
 - Vary sentence length across 4-word direct statements and longer multi-clause explanations so prose never flattens into uniform comma/period chains.
 

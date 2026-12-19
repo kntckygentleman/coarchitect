@@ -20,6 +20,7 @@ from kernel.audit_chain import (  # noqa: E402, F401
     _atomic_stamp_state_cache_date, _load_epistemic_manifest, _pop_pre_hash,
     _quarantine_corrupt_tail, _read_and_heal_tail_hash, _read_tail_hash_from_file,
     _record_pre_hash, append_locked_audit_entry, compute_entry_hash,
+    prune_staged_replies, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
 from kernel.cli import dispatch_hook_cli  # noqa: E402, F401
 from kernel.constants import (  # noqa: E402, F401
@@ -38,7 +39,7 @@ from kernel.constants import (  # noqa: E402, F401
     MECHANICAL_CHECK_TAG_RE, OPERATOR_INHERIT_AUTH_RE, PHONE_REDACT_RE, PSEUDO_WEIGHT_RE,
     QUICK_ADD_REDACT_RE, REQUIRED_PERSONA_MARKERS, ROBUST_TECH_EXEMPT_RE, SECRET_FLAG_REDACT_RE,
     SELF_OBSERVER_ANCHORED_RE, SHELL_SECRET_FILE_RE, SMS_AFFIRMATIVE_CONFIRM_RE,
-    SMS_NEGATIVE_CONFIRM_RE, SPOKEN_MACHINE_PSYCH_RE, SPOKEN_OVEREXPLAIN_TAKEAWAY_RE,
+    SMS_NEGATIVE_CONFIRM_RE, SPOKEN_BACKTICK_LIMITS, SPOKEN_MACHINE_PSYCH_RE, SPOKEN_OVEREXPLAIN_TAKEAWAY_RE,
     SPOKEN_SERVILE_CLOSER_RE, SPOKEN_SOMMELIER_MENU_RE, SPOKEN_STAGE_DIRECTION_RE,
     SPOKEN_SYCOPHANTIC_OPENER_RE, SPOKEN_USER_OPTIONS_ASK_RE, STANDALONE_WORKSPACE_NAMES,
     STIFF_UNCONTRACTED_RE, STORED_INJECTION_RE, SUBAGENT_INHERIT_TAG_RE,
@@ -89,7 +90,9 @@ audit_state_files = _lazy_fn("kernel.session_and_stop", "audit_state_files")
 _normalize_stop_user_text = _lazy_fn("kernel.session_and_stop", "_normalize_stop_user_text")
 _extract_claude_step_text = _lazy_fn("kernel.session_and_stop", "_extract_claude_step_text")
 _read_stop_transcript_steps = _lazy_fn("kernel.session_and_stop", "_read_stop_transcript_steps")
+check_spoken_backtick_density = _lazy_fn("kernel.session_and_stop", "check_spoken_backtick_density")
 check_voice_anchor_parrot = _lazy_fn("kernel.session_and_stop", "check_voice_anchor_parrot")
+record_passive_voice_audit = _lazy_fn("kernel.session_and_stop", "record_passive_voice_audit")
 evaluate_operational_stop = _lazy_fn("kernel.session_and_stop", "evaluate_operational_stop")
 
 check_test_edit_ratchet = _lazy_fn("anti_wirehead", "check_test_edit_ratchet")
