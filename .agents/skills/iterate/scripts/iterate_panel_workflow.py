@@ -7,6 +7,7 @@ and imports cleanly under standard Python `unittest` with zero module-level `awa
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
@@ -85,17 +86,26 @@ def required_supermajority_seats(panel_size: int) -> int:
     return max(1, math.ceil(panel_size * 5 / 7))
 
 
+def _is_budget_exceeded(exc: BaseException) -> bool:
+    return type(exc).__name__ == "BudgetExceeded"
+
+
 def compute_iterate_quorum(
     results: list[dict[str, Any]],
     *,
     primary_lead_seat: str,
     is_round2_pair: bool,
+    expected_panel_size: int | None = None,
 ) -> dict[str, Any]:
     """Aggregate critic verdicts into JSON fields matching `iterate_stage.py snapshot-round`."""
-    panel_size = len(results)
-    converged_seats = sum(1 for r in results if str(r.get("verdict") or "") == "NO_CHANGES_REQUIRED")
-    hard_defects = sum(len(r.get("hard_defects") or ()) for r in results)
-    lead_row = next((r for r in results if str(r.get("seat") or "") == primary_lead_seat), None)
+    panel_size = expected_panel_size if expected_panel_size is not None else len(results)
+    isolated_failed_seats = [
+        str(r.get("seat") or "") for r in results if r.get("seat_error") or str(r.get("verdict") or "") == "SEAT_ERROR"
+    ]
+    healthy_rows = [r for r in results if not r.get("seat_error") and str(r.get("verdict") or "") != "SEAT_ERROR"]
+    converged_seats = sum(1 for r in healthy_rows if str(r.get("verdict") or "") == "NO_CHANGES_REQUIRED")
+    hard_defects = sum(len(r.get("hard_defects") or ()) for r in healthy_rows)
+    lead_row = next((r for r in healthy_rows if str(r.get("seat") or "") == primary_lead_seat), None)
     primary_lead_converged = bool(lead_row and str(lead_row.get("verdict") or "") == "NO_CHANGES_REQUIRED")
     req = required_supermajority_seats(panel_size)
     if hard_defects > 0:
@@ -108,6 +118,8 @@ def compute_iterate_quorum(
 
     return {
         "converged_seats": converged_seats,
+        "healthy_seats": len(healthy_rows),
+        "isolated_failed_seats": isolated_failed_seats,
         "panel_size": panel_size,
         "required_seats": req,
         "hard_defects": hard_defects,
@@ -148,10 +160,15 @@ async def run_iterate_panel_workflow(
     parallel_fn: Callable[..., Any],
     phase_fn: Callable[[str], Any],
     log_fn: Callable[..., Any],
+    with_budget_fn: Callable[..., Any] | None = None,
+    max_tokens: int = 4_500_000,
+    max_seconds: int = 420,
 ) -> dict[str, Any]:
     workspace = str(wf_args.get("workspace") or "core-hub")
     round_num = int(wf_args.get("round_num") or 1)
     full_council = bool(wf_args.get("full_council", False))
+    eff_max_tokens = int(wf_args.get("max_tokens") or max_tokens)
+    eff_max_seconds = int(wf_args.get("max_seconds") or max_seconds)
     bundle_paths = [str(p) for p in (wf_args.get("bundle_paths") or []) if str(p).strip()]
     case_brief = str(wf_args.get("case_brief") or "").strip()
     if not bundle_paths:
@@ -170,25 +187,76 @@ async def run_iterate_panel_workflow(
     is_round2_pair = round_num >= 2 and not full_council and len(selected_seats) == 2
     phase_fn(f"Iterate Round {round_num} Critics ({workspace})")
     log_fn(f"Dispatching {len(selected_seats)} critic(s): {', '.join(selected_seats)}")
+    partial_by_seat: dict[str, dict[str, Any]] = {}
 
     async def _run_critic(seat_id: str) -> dict[str, Any]:
-        prompt = build_critic_prompt(panels_map[seat_id], case_brief, bundle_paths, round_num=round_num)
-        res = await agent_fn(prompt, schema=ITERATE_OUTPUT_SCHEMA, role=seat_id)
-        out = (
-            dict(res)
-            if isinstance(res, dict)
-            else {
-                "verdict": "CHANGES_REQUIRED",
-                "top_finding": str(res),
-                "hard_defects": [str(res)],
-                "non_blocking_notes": [],
+        try:
+            prompt = build_critic_prompt(panels_map[seat_id], case_brief, bundle_paths, round_num=round_num)
+            res = await agent_fn(prompt, schema=ITERATE_OUTPUT_SCHEMA, role=seat_id)
+            if isinstance(res, dict):
+                out = dict(res)
+                out["seat_error"] = False
+            else:
+                out = {
+                    "verdict": "SEAT_ERROR",
+                    "top_finding": f"Seat returned non-dict output: {str(res)[:160]}",
+                    "hard_defects": [],
+                    "non_blocking_notes": ["INVALID_SEAT_SCHEMA"],
+                    "seat_error": True,
+                }
+            out["seat"] = seat_id
+            partial_by_seat[seat_id] = out
+            return out
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            if _is_budget_exceeded(exc) or not isinstance(exc, Exception):
+                raise
+            err_rec: dict[str, Any] = {
+                "seat": seat_id,
+                "verdict": "SEAT_ERROR",
+                "top_finding": f"Seat execution error isolated ({type(exc).__name__}: {exc})",
+                "hard_defects": [],
+                "non_blocking_notes": ["SEAT_EXECUTION_ERROR_ISOLATED"],
+                "seat_error": True,
             }
-        )
-        out["seat"] = seat_id
-        return out
+            partial_by_seat[seat_id] = err_rec
+            return err_rec
 
-    results = await parallel_fn(selected_seats, _run_critic)
-    return compute_iterate_quorum(list(results), primary_lead_seat=primary_lead, is_round2_pair=is_round2_pair)
+    budget_exceeded = False
+    budget_error: str | None = None
+    try:
+        if with_budget_fn is not None:
+            results = list(
+                await with_budget_fn(
+                    lambda _scope=None: parallel_fn(selected_seats, _run_critic),
+                    max_tokens=eff_max_tokens,
+                    max_agents=len(selected_seats),
+                    max_seconds=eff_max_seconds,
+                )
+            )
+        else:
+            results = list(await parallel_fn(selected_seats, _run_critic))
+    except BaseException as exc:
+        if _is_budget_exceeded(exc):
+            budget_exceeded = True
+            budget_error = str(exc) or "BudgetExceeded"
+            results = [partial_by_seat[s] for s in selected_seats if s in partial_by_seat]
+        else:
+            raise
+
+    report = compute_iterate_quorum(
+        results,
+        primary_lead_seat=primary_lead,
+        is_round2_pair=is_round2_pair,
+        expected_panel_size=len(selected_seats),
+    )
+    report["timed_out_seats"] = [s for s in selected_seats if s not in partial_by_seat]
+    report["budget_exceeded"] = budget_exceeded
+    report["budget_error"] = budget_error
+    if budget_exceeded:
+        report["quorum_met"] = False
+    return report
 
 
 async def run_from_workflow_globals(ns: dict[str, Any]) -> str:
@@ -199,5 +267,6 @@ async def run_from_workflow_globals(ns: dict[str, Any]) -> str:
         parallel_fn=ns["parallel"],
         phase_fn=ns["phase"],
         log_fn=ns["log"],
+        with_budget_fn=ns.get("with_budget"),
     )
     return json.dumps(report, indent=2)

@@ -64,6 +64,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
+    ".agents/scripts/kernel/workflow_guard.py",
     ".agents/scripts/kernel/post_tool.py",
     ".agents/scripts/kernel/pre_invocation.py",
     ".agents/scripts/kernel/session_and_stop.py",

@@ -2,6 +2,17 @@
 
 Public release summary covering Co-Architect deterministic governance, token routing, cross-IDE setup, and testing milestones.
 
+## v2.3.2
+
+Hardened `run_workflow` sandboxing, panel fault isolation, exit-code parsing, exogenous web taint tracking, MCP schema diffing, and Layer 3 FTS5 recall:
+
+1. Added `mcp-pins --diff` (`diff_mcp_tool_pins`) to `.agents/scripts/audit/mcp_pins.py` and `.agents/scripts/audit_log.py` to report per-server added, removed, and mutated MCP tool JSON schemas.
+2. Replaced unanchored `PostToolUse` exit-code matching in `.agents/scripts/kernel/post_tool.py` with an anchored envelope-aware parser so exit-0 commands printing `"exit code 1"` in stdout no longer log false errors.
+3. Closed CaMeL taint laundering in `.agents/scripts/kernel/post_tool.py` by recording `WEB:<source>` taint on all `search_web` calls (regardless of soft `domain=` hints) and on non-Tier-1 `read_url_content` fetches across multi-tenant hosts.
+4. Extracted `.agents/scripts/kernel/workflow_guard.py` for fail-closed `run_workflow` `Cwd` confinement, missing or oversized `ScriptPath` blocking, recursive `Args` model checks, and AST `agent()` validation against variable-reassigned or dynamic `model=` arguments.
+5. Hardened `council_workflow.py` and `iterate_panel_workflow.py` with per-seat `Exception` isolation (`verdict="SEAT_ERROR"` while preserving `asyncio.CancelledError` and `BudgetExceeded` unwinding), partial-seat retention across budget trips, and automatic `with_budget` scoping in `run_from_workflow_globals`.
+6. Upgraded Layer 3 FTS5 recall in `.agents/scripts/kernel/pre_invocation.py` and `policy/jit_rules.json` to anchor-hybrid full-prompt queries with structural code-marker homonym checks and direct `ADR-XXXX` lookup.
+
 ## v2.3.1
 
 Added declarative JSON policy extraction, Python 3.9 static typing and lint tooling, CaMeL pre-context quarantine, FTS5 JIT recall, code-orchestrated workflows, MCP tool schema pinning, and a modular audit package with an HTML cockpit:

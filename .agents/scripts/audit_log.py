@@ -127,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s_mp = sub.add_parser("mcp-pins", help="Verify or refresh SHA-256 pins for local MCP tool JSON schemas", allow_abbrev=False)
     s_mp.add_argument("--refresh", action="store_true")
+    s_mp.add_argument("--diff", action="store_true")
     s_mp.add_argument("--server", action="append", default=[])
     s_mp.add_argument("--mcp-root", default=None)
     s_mp.add_argument("--pins-path", default=None)

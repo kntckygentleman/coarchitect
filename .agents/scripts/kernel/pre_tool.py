@@ -732,6 +732,7 @@ def evaluate_base_pre_tool_use(
             banned_legacy=facade_attr("BANNED_LEGACY_SUBAGENT_MODELS", BANNED_LEGACY_SUBAGENT_MODELS),
             check_secret_fn=facade_attr("_check_secret_path", _check_secret_path),
             is_banned_fn=facade_attr("_is_banned_model", _is_banned_model),
+            workspace_root=workspace_root,
         )
         if wf_err is not None:
             return wf_err

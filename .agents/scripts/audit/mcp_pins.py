@@ -152,10 +152,96 @@ def verify_mcp_tool_pins(
     return {"ok": not violations, "skipped": False, "checked_tools": checked_tools, "violations": violations}
 
 
+def diff_mcp_tool_pins(
+    pins_path: str | None = None,
+    mcp_root: str | None = None,
+) -> dict[str, Any]:
+    p_path = default_pins_path() if pins_path is None else pins_path
+    root = default_mcp_root() if mcp_root is None else mcp_root
+    if not os.path.isfile(p_path):
+        return {
+            "ok": False,
+            "skipped": False,
+            "checked_tools": 0,
+            "servers": {},
+            "violations": [f"missing MCP pin policy: {p_path}"],
+        }
+    try:
+        with open(p_path, "r", encoding="utf-8") as f:
+            pinned_doc = json.load(f)
+    except Exception as exc:
+        return {
+            "ok": False,
+            "skipped": False,
+            "checked_tools": 0,
+            "servers": {},
+            "violations": [f"invalid MCP pin policy JSON: {exc}"],
+        }
+    if not isinstance(pinned_doc, dict) or not isinstance(pinned_doc.get("servers"), dict):
+        return {
+            "ok": False,
+            "skipped": False,
+            "checked_tools": 0,
+            "servers": {},
+            "violations": ["MCP pin policy missing 'servers' map"],
+        }
+    pinned_servers: dict[str, Any] = pinned_doc["servers"]
+    if not pinned_servers:
+        return {"ok": True, "skipped": True, "checked_tools": 0, "servers": {}, "violations": []}
+    if not os.path.isdir(root):
+        return {
+            "ok": False,
+            "skipped": False,
+            "checked_tools": 0,
+            "servers": {},
+            "violations": [f"MCP schema root missing while {len(pinned_servers)} server(s) are pinned: {root}"],
+        }
+
+    violations: list[str] = []
+    servers_diff: dict[str, dict[str, Any]] = {}
+    checked_tools = 0
+    for srv, expected_map in sorted(pinned_servers.items()):
+        if not isinstance(expected_map, dict):
+            violations.append(f"mcp/{srv}: invalid pinned entry")
+            servers_diff[srv] = {"added": [], "removed": [], "changed": []}
+            continue
+        live_map_all, missing_dirs = compute_live_mcp_pins(mcp_root=root, servers=(srv,))
+        if srv in missing_dirs:
+            violations.append(f"mcp/{srv}: directory missing")
+            servers_diff[srv] = {"added": [], "removed": sorted(expected_map), "changed": []}
+            continue
+        live_map = live_map_all.get(srv, {})
+        added = sorted(set(live_map) - set(expected_map))
+        removed = sorted(set(expected_map) - set(live_map))
+        changed: list[dict[str, str]] = []
+        for fn in added:
+            violations.append(f"mcp/{srv}/{fn}: unpinned tool schema added")
+        for fn in removed:
+            violations.append(f"mcp/{srv}/{fn}: pinned tool schema removed")
+        for fn in sorted(set(expected_map) & set(live_map)):
+            checked_tools += 1
+            if live_map[fn] != expected_map[fn]:
+                violations.append(f"mcp/{srv}/{fn}: SHA-256 mismatch (schema or description mutated)")
+                changed.append({
+                    "file": fn,
+                    "pinned_sha256": str(expected_map[fn])[:16],
+                    "live_sha256": str(live_map[fn])[:16],
+                })
+        servers_diff[srv] = {"added": added, "removed": removed, "changed": changed}
+    return {
+        "ok": not violations,
+        "skipped": False,
+        "checked_tools": checked_tools,
+        "servers": servers_diff,
+        "violations": violations,
+    }
+
+
 def cmd_mcp_pins(args: argparse.Namespace) -> int:
     ws_root = _ws_root()
     p_path = getattr(args, "pins_path", None) or default_pins_path(ws_root)
     mcp_root = getattr(args, "mcp_root", None) or default_mcp_root()
+    is_diff = False
     if getattr(args, "refresh", False):
         req_servers = getattr(args, "server", None) or None
         srv_tuple = tuple(req_servers) if req_servers else None
@@ -182,6 +268,9 @@ def cmd_mcp_pins(args: argparse.Namespace) -> int:
             },
         )
         res: dict[str, Any] = {"status": "REFRESHED", "total_tools": total, "counts": counts, "pins_path": p_path}
+    elif getattr(args, "diff", False):
+        is_diff = True
+        res = diff_mcp_tool_pins(pins_path=p_path, mcp_root=mcp_root)
     else:
         res = verify_mcp_tool_pins(pins_path=p_path, mcp_root=mcp_root)
 
@@ -189,6 +278,25 @@ def cmd_mcp_pins(args: argparse.Namespace) -> int:
         print(json.dumps(res, indent=2))
     elif "status" in res:
         print(f"MCP PINS REFRESHED: {res['total_tools']} tools pinned ({res['counts']})")
+    elif is_diff:
+        state_lbl = "SKIPPED" if res.get("skipped") else ("PASS" if res["ok"] else "FAIL")
+        print(f"# MCP TOOL PINS DIFF ({state_lbl} | checked={res['checked_tools']} | violations={len(res['violations'])})")
+        any_diff = False
+        for srv, entry in sorted((res.get("servers") or {}).items()):
+            for fn in entry.get("added") or ():
+                any_diff = True
+                print(f"+ {srv}/{fn} (added)")
+            for fn in entry.get("removed") or ():
+                any_diff = True
+                print(f"- {srv}/{fn} (removed)")
+            for ch in entry.get("changed") or ():
+                any_diff = True
+                print(f"~ {srv}/{ch['file']} ({ch['pinned_sha256']} -> {ch['live_sha256']})")
+        if not any_diff:
+            for v in res["violations"]:
+                print(f"- {v}")
+            if not res["violations"]:
+                print("- clean (0 schema diffs)")
     else:
         state_lbl = "SKIPPED" if res.get("skipped") else ("PASS" if res["ok"] else "FAIL")
         print(f"# MCP TOOL PINS ({state_lbl} | checked={res['checked_tools']} | violations={len(res['violations'])})")

@@ -20,7 +20,7 @@
   "vault_nudge_rules": {},
   "fts_recall": {
     "enabled": true,
-    "trigger_pattern": "\\b(?:harness|hooks?|kernel|pre_tool|post_tool|pre_invocation|stop\\s+hook|camel|taint|wirehead|epistemic|ssot|occ|drift|run_workflow|swarm|subagents?|slot_[0-3]|tiering|fts5|adr-\\d+|archive_decisions|iterate_stage|coarchitect|mcp\\s+pins?)\\b",
+    "trigger_pattern": "\\b(?:harness|hooks?|kernel|pre_?tool(?:_?use)?|post_?tool(?:_?use)?|pre_?invocation|session_?start|stop\\s+(?:hooks?|voice|gates?|backstops?)|overwrite_?result|voice_lint|remote_drift(?:_detected)?|camel|taint|wirehead|epistemic|ssot|occ|drift|run_workflow|swarm|subagents?|slot_[0-3]|tiering|fts5|adr[-_ ]?\\d+|archive_decisions|iterate_stage|coarchitect|mcp[-_ ]?(?:app|pins?|tool_pins))\\b",
     "max_chars": 700,
     "bm25_threshold": -3.5,
     "max_results": 2

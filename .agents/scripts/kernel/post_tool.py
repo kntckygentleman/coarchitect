@@ -212,6 +212,29 @@ def _command_taints_gdrive_inbox(cmd_line: str, parsed_ob: dict[str, Any], uid_l
     return False
 
 
+_ANCHORED_CMD_EXIT_RE = re.compile(r"\A\s*Command exited with code\s+(\d+)\b", re.IGNORECASE)
+_ANCHORED_FALLBACK_EXIT_RE = re.compile(r"\A\s*exit\s+(?:code|status):?\s+([1-9]\d*)\b", re.IGNORECASE)
+
+
+def _unwrap_probe_text(resp_probe: Any) -> str:
+    if isinstance(resp_probe, str):
+        return resp_probe
+    if isinstance(resp_probe, dict):
+        for k in ("output", "stdout", "text", "result", "message"):
+            v = resp_probe.get(k)
+            if isinstance(v, str) and v.strip():
+                return v
+        c_list = resp_probe.get("content")
+        if isinstance(c_list, list):
+            parts = [str(it["text"]) for it in c_list if isinstance(it, dict) and isinstance(it.get("text"), str)]
+            if parts:
+                return "\n".join(parts)
+        return json.dumps(resp_probe, ensure_ascii=False)
+    if isinstance(resp_probe, list):
+        return "\n".join(str(it["text"]) if isinstance(it, dict) and isinstance(it.get("text"), str) else str(it) for it in resp_probe)
+    return str(resp_probe)
+
+
 def _inspect_response_for_injection(
     ts_iso: str,
     conv_id: str,
@@ -429,12 +452,25 @@ def handle_post_tool_use(
     args = tool_call.get("args") or {}
     error_str = str(payload.get("error") or payload.get("toolError") or "").strip()
     resp_probe = payload.get("toolResponse") or payload.get("response") or payload.get("result") or payload.get("output")
+    explicit_zero_exit = False
     if not error_str and isinstance(resp_probe, dict):
         if resp_probe.get("isError") is True or resp_probe.get("error"):
             error_str = str(resp_probe.get("error") or resp_probe.get("content") or "tool error")[:160]
         elif resp_probe.get("exitCode") not in (None, 0) or resp_probe.get("returnCode") not in (None, 0):
             ec = resp_probe.get("exitCode") if resp_probe.get("exitCode") is not None else resp_probe.get("returnCode")
             error_str = f"exit code {ec}"
+        elif resp_probe.get("exitCode") == 0 or resp_probe.get("returnCode") == 0:
+            explicit_zero_exit = True
+    if not error_str and resp_probe is not None and not explicit_zero_exit:
+        cmd_text = _unwrap_probe_text(resp_probe)
+        hdr_m = _ANCHORED_CMD_EXIT_RE.match(cmd_text)
+        if hdr_m:
+            code_num = int(hdr_m.group(1))
+            error_str = "" if code_num == 0 else f"exit code {code_num}"
+        else:
+            fb_m = _ANCHORED_FALLBACK_EXIT_RE.match(cmd_text)
+            if fb_m:
+                error_str = f"exit code {fb_m.group(1)}"
     status = f"ERROR: {error_str[:160]}" if error_str else "OK"
 
     last_user_input = (payload.get("lastUserInput") or "").lstrip()
@@ -603,10 +639,15 @@ def handle_post_tool_use(
         if sec_inc:
             active_sec_inc = sec_inc
         if not error_str or sec_inc:
+            is_untrusted_web = (
+                tool_name == "search_web"
+                or tier == "TIER_3_UNVERIFIED_WEB"
+                or (tool_name == "read_url_content" and tier != "TIER_1_UPSTREAM_SPEC")
+            )
             taint_src = (
                 "INJECTION_DETECTED_IN_RESPONSE"
                 if sec_inc
-                else (f"WEB:{src_label}" if tier == "TIER_3_UNVERIFIED_WEB" else None)
+                else (f"WEB:{src_label}" if is_untrusted_web else None)
             )
             _update_epistemic_manifest(
                 manifest_path=manifest_path,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,20 @@ JIT_FTS_PREFIX = "JIT ARCHITECTURAL MEMORY (FTS5 BM25 recall; read-only prior AD
 MAX_TRACKED_CONVERSATIONS = 32
 DEFAULT_POLICY_PATH = Path(__file__).resolve().parent / "policy" / "jit_rules.json"
 
+_AMBIGUOUS_ARCH_TRIGGERS = frozenset({
+    "hook", "hooks", "sidecar", "sidecars", "subagent", "subagents",
+    "swarm", "kernel", "harness", "camel", "taint",
+})
+_STRUCTURAL_CODE_MARKER_RE = re.compile(
+    r"(?:[A-Za-z0-9]+_[A-Za-z0-9_]+"
+    r"|\b[A-Za-z0-9_-]+\.(?:py|md|json|jsonl|pth|sqlite|toml)\b"
+    r"|(?:^|\s)--[a-z0-9][a-z0-9-]+"
+    r"|\b[A-Za-z_]+\s*=\s*['\"A-Za-z0-9_]"
+    r"|\b(?:PreToolUse|PostToolUse|PreInvocation|SessionStart|PostInvocation|CaMeL)\b"
+    r"|\b(?:tier-[123]|parent-slot|slot-[0-3])\b"
+    r"|[a-z]+/[a-z_]+)"
+)
+_EXPLICIT_ADR_RE = re.compile(r"\badr[-_ ]?0*(\d{1,4})\b", re.IGNORECASE)
 _FTS_STOPWORDS = frozenset({
     "the", "and", "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our",
     "out", "day", "get", "has", "him", "his", "how", "new", "now", "old", "see", "two", "way", "who",
@@ -30,6 +45,13 @@ _FTS_STOPWORDS = frozenset({
     "does", "done", "make", "made", "need", "needs", "check", "show", "give", "tell", "list",
     "please", "help", "work", "file", "files", "code", "update", "using", "across", "before",
     "after", "under", "over", "each", "both", "same", "they", "them",
+})
+_GENERIC_PREAMBLE_STOPWORDS = _FTS_STOPWORDS | frozenset({
+    "goal", "task", "tasks", "mode", "model", "session", "today", "recent", "full",
+    "fleet", "pass", "plus", "post", "band", "high", "low", "medium", "read", "write",
+    "runs", "running", "build", "review", "audit", "verify", "confirm", "draft",
+    "send", "reply", "notes", "note", "state", "status", "report", "digest", "latest",
+    "morning", "afternoon", "evening", "tonight", "tomorrow", "yesterday", "week",
 })
 
 
@@ -219,34 +241,78 @@ def _query_layer3_fts_memory(
     max_chars: int = 700,
     bm25_threshold: float = -3.5,
     max_results: int = 2,
+    trigger_pattern: str = "",
 ) -> tuple[str | None, list[str]]:
     db_path = os.path.join(workspace_root, "state", "memory_index.sqlite")
     if not os.path.isfile(db_path):
         return None, []
-    tokens: list[str] = []
+
+    trigger_hits = [m.group(0).lower() for m in re.finditer(trigger_pattern, user_text, re.IGNORECASE)] if trigger_pattern else []
+    explicit_adr_ids: list[str] = []
+    for m_adr in _EXPLICIT_ADR_RE.finditer(user_text):
+        norm_id = f"ADR-{int(m_adr.group(1)):04d}"
+        if norm_id not in explicit_adr_ids:
+            explicit_adr_ids.append(norm_id)
+
+    distinct_triggers = {re.sub(r"\s+", " ", h.strip()) for h in trigger_hits}
+    only_ambiguous = bool(distinct_triggers) and distinct_triggers.issubset(_AMBIGUOUS_ARCH_TRIGGERS) and not explicit_adr_ids
+    if only_ambiguous and not _STRUCTURAL_CODE_MARKER_RE.search(user_text) and len(distinct_triggers) < 2:
+        return None, []
+
+    anchor_tokens: list[str] = []
     seen: set[str] = set()
-    for raw_tok in re.findall(r"[A-Za-z0-9_]{3,}", user_text.lower()):
-        if raw_tok in _FTS_STOPWORDS or raw_tok in seen:
+    for hit in trigger_hits:
+        for sub_tok in re.findall(r"[a-z0-9_]{3,}", hit):
+            if sub_tok not in _GENERIC_PREAMBLE_STOPWORDS and sub_tok not in seen:
+                seen.add(sub_tok)
+                anchor_tokens.append(sub_tok)
+
+    body_tokens: list[str] = []
+    for raw_tok in re.findall(r"[a-z0-9_]{3,}", user_text.lower()):
+        if raw_tok in _GENERIC_PREAMBLE_STOPWORDS or raw_tok in seen:
             continue
         seen.add(raw_tok)
-        tokens.append(raw_tok)
-        if len(tokens) >= 8:
-            break
-    if not tokens:
+        body_tokens.append(raw_tok)
+    body_tokens.sort(
+        key=lambda tok: (1 if "_" in tok else 0, 1 if any(ch.isdigit() for ch in tok) else 0, min(len(tok), 14)),
+        reverse=True,
+    )
+    selected_tokens = (anchor_tokens + body_tokens)[:12]
+    if not explicit_adr_ids and not selected_tokens:
         return None, []
-    fts_expr = " OR ".join(f'"{t}"' for t in tokens)
+
+    eff_threshold = min(bm25_threshold, -5.5) if (only_ambiguous and bm25_threshold <= -3.5) else bm25_threshold
     uri_path = Path(db_path).resolve().as_uri() + "?mode=ro"
+    rows: list[tuple[Any, ...]] = []
+    seen_docs: set[str] = set()
     try:
         conn = sqlite3.connect(uri_path, uri=True, timeout=0.05)
         try:
-            rows = conn.execute(
-                "SELECT doc_id, doc_type, title, substr(content, 1, 260), "
-                "bm25(memory_fts, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 4.0, 1.0) AS score "
-                "FROM memory_fts "
-                "WHERE memory_fts MATCH ? AND doc_type IN ('adr', 'doctrine_md', 'state_md') "
-                "ORDER BY score ASC LIMIT ?",
-                (fts_expr, max(3, max_results + 2)),
-            ).fetchall()
+            if explicit_adr_ids:
+                id_placeholders = ",".join("?" for _ in explicit_adr_ids)
+                for r in conn.execute(
+                    f"SELECT doc_id, doc_type, title, substr(content, 1, 260), -25.0 AS score "
+                    f"FROM memory_fts WHERE doc_type = 'adr' AND doc_id IN ({id_placeholders})",
+                    tuple(explicit_adr_ids),
+                ).fetchall():
+                    did = str(r[0])
+                    if did not in seen_docs:
+                        seen_docs.add(did)
+                        rows.append(r)
+            if selected_tokens:
+                fts_expr = " OR ".join(f'"{t}"' for t in selected_tokens)
+                for r in conn.execute(
+                    "SELECT doc_id, doc_type, title, substr(content, 1, 260), "
+                    "bm25(memory_fts, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 4.0, 1.0) AS score "
+                    "FROM memory_fts "
+                    "WHERE memory_fts MATCH ? AND doc_type IN ('adr', 'doctrine_md', 'state_md') "
+                    "ORDER BY score ASC LIMIT ?",
+                    (fts_expr, max(8, max_results + 2)),
+                ).fetchall():
+                    did = str(r[0])
+                    if did not in seen_docs:
+                        seen_docs.add(did)
+                        rows.append(r)
         finally:
             conn.close()
     except Exception:
@@ -263,11 +329,9 @@ def _query_layer3_fts_memory(
             str(row[3] or ""),
             float(row[4]),
         )
-        import hashlib
-
         clean_snip = " ".join(snippet.split())
         dedupe_key = f"{doc_id}:{hashlib.sha256((title + clean_snip).encode('utf-8')).hexdigest()[:8]}"
-        if score > bm25_threshold or doc_id in prev_fts_docs or dedupe_key in prev_fts_docs:
+        if score > eff_threshold or doc_id in prev_fts_docs or dedupe_key in prev_fts_docs:
             continue
         if lint_security_payload(doc_id, f"{title}\n{clean_snip}", check_stored_injection=True):
             continue
@@ -399,6 +463,7 @@ def evaluate_pre_invocation_jit(
             max_chars=int(fts_cfg.get("max_chars") or 700),
             bm25_threshold=float(fts_cfg.get("bm25_threshold") or -3.5),
             max_results=int(fts_cfg.get("max_results") or 2),
+            trigger_pattern=fts_trigger,
         )
         if l3_msg:
             messages.append(l3_msg)
