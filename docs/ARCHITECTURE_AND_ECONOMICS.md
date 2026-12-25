@@ -29,9 +29,13 @@ Every byte loaded in `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, or always-active `.a
 | `slot_3_architect` | `gemini-4-carbon-high` (`opus` fallback) | Core security boundaries, novel research validation, high-stakes `/council` audits | Supports `Model="inherit"` subagents while blocking retired legacy model aliases |
 | `slot_qc_independent` | `claude-opus-5-5-high` | Cross-family non-promoting second opinion and quota fallback | Pinned to an independent model pool outside primary quota |
 
-## Hash-Chained Audit Log and State Caps
+## Hash-Chained Audit Log, Declarative Policy, and State Caps
 
-Operational ledgers (`state/active_sprint.md`, `state/epistemic_manifest.json`) stay fast through hard size limits enforced on edit (`100` lines, `8,000` bytes). Meanwhile, `.agents/scripts/audit_log.py` chains every logged entry to the preceding SHA-256 hash under an exclusive file lock (`fcntl.flock` on POSIX, `msvcrt.locking` on Windows), supports deterministic token metrics (`audit_log.py tokens`), and audits harness wiring continuously (`audit_log.py harness-audit --check`).
+Operational ledgers (`state/active_sprint.md`, `state/epistemic_manifest.json`) stay fast through hard size limits enforced on edit (`100` lines, `8,000` bytes). Locked JSON policy files under `.agents/scripts/kernel/policy/` (`security_and_tools.json`, `jit_rules.json`, `mcp_tool_pins.json`) separate mutable allowlists and JIT hydration rules from Python enforcement logic while keeping runtime hooks stdlib-only. Meanwhile, `.agents/scripts/audit_log.py` (backed by `.agents/scripts/audit/`) chains every logged entry to the preceding SHA-256 hash under an exclusive file lock (`fcntl.flock` on POSIX, `msvcrt.locking` on Windows), provides read-only FTS5 BM25 recall (`index`/`search`), mines friction hotspots (`friction`), renders a zero-daemon XSS-escaped HTML cockpit (`cockpit`), pins MCP tool JSON schemas against post-install mutation (`mcp-pins`), and audits harness wiring continuously (`harness-audit --check`).
+
+## CaMeL Quarantine, Taint Inheritance, and Code-Orchestrated Workflows
+
+Inbound inspection sites (`run_command`, web lookups, MCP reads, and `invoke_subagent`) return `overwriteResult` quarantine messages whenever hidden bidirectional overrides, Unicode tags, or stored prompt-injection directives appear, preventing untrusted payloads from entering model context. Child subagents inherit sticky `INJECTION_DETECTED_IN_RESPONSE` taint through `rootConversationId` and `parentConversationId`, while `conv_reads` stays bounded at 32 entries with 24-hour non-sticky decay. `PreInvocation` JIT hydration (`kernel/pre_invocation.py`) injects on-demand local state and FTS5 ADR recall only on `invocationNum == 0` with mtime debouncing, and `council_workflow.py` plus `iterate_panel_workflow.py` keep multi-seat review prompts out of parent context windows.
 
 ## Persistent Anti-Wireheading and Module-Size Ceiling
 

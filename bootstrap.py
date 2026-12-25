@@ -239,6 +239,13 @@ def verify_installation(target_dir: Path) -> dict[str, Any]:
     stop_probe = _run_hook_probe(py_exe, hooks_script, "Stop", {}, ws_root)
     checks["stop_hook_ready"] = stop_probe.get("decision") == "stop"
 
+    pre_inv_probe = _run_hook_probe(py_exe, hooks_script, "PreInvocation", {"invocationNum": 1}, ws_root)
+    checks["pre_invocation_ready"] = pre_inv_probe == {}
+    checks["policy_files_present"] = (
+        (ws_root / ".agents" / "scripts" / "kernel" / "policy" / "security_and_tools.json").is_file()
+        and (ws_root / ".agents" / "scripts" / "kernel" / "policy" / "mcp_tool_pins.json").is_file()
+    )
+
     env = dict(os.environ)
     env["COARCHITECT_WORKSPACE_ROOT"] = str(ws_root)
     ver_proc = subprocess.run(
@@ -281,6 +288,8 @@ def verify_installation(target_dir: Path) -> dict[str, Any]:
             "anti_slop_enforced",
             "anti_wirehead_enforced",
             "stop_hook_ready",
+            "pre_invocation_ready",
+            "policy_files_present",
             "audit_chain_verified",
             "epistemic_congruence",
         )
@@ -628,6 +637,11 @@ def cmd_reset_bootstrap(args: argparse.Namespace) -> int:
         "state/audit_log.jsonl.lock",
         "state/.pre_tool_hashes.json",
         "state/epistemic_manifest.json",
+        "state/epistemic_manifest.json.lock",
+        "state/memory_index.sqlite",
+        "state/memory_index.sqlite-wal",
+        "state/memory_index.sqlite-shm",
+        "state/memory_index.sqlite.lock",
         "state/anti_wirehead_status.json",
         "state/anti_wirehead_report.md",
     ):

@@ -10,13 +10,16 @@ import re
 from typing import Any
 
 from .audit_chain import _load_epistemic_manifest, _record_pre_hash, resolve_manifest_path
-from .outbound_gate import evaluate_outbound_comms_pre_tool_gate
+from .outbound_gate import (
+    check_audit_log_shell_locks,
+    check_run_workflow_pre_tool_gate,
+    evaluate_outbound_comms_pre_tool_gate,
+)
 from .constants import (
     ANY_DEBUG_MODE_RE,
-    APPROVAL_ID_RE,
     BANNED_LEGACY_SUBAGENT_MODELS,
     BUILTIN_MEDIA_SUBAGENT_TYPES,
-    EPISTEMIC_CLEAR_CMD_RE,
+    EPISTEMIC_CLEAR_FLAG_RE,
     EXFIL_AND_SLOPSQUAT_CMD_RE,
     GCAL_MUTATE_RE,
     GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE,
@@ -29,6 +32,7 @@ from .constants import (
     _is_banned_model,
     _all_allowed_models,
     _classify_model_slot,
+    _format_subagent_model_label,
     _load_model_registry,
     _path_is_within,
     _resolve_slot_model,
@@ -41,13 +45,10 @@ from .security_and_locks import (
     _count_markdown_slop_hits,
     _extract_file_mutation_text,
     _gcal_targets_shared_calendar,
-    _is_staged_reply_active,
     _load_registered_state_caps,
-    _record_manifest_user_input_sha,
     _resolve_rel_for_anti_wirehead,
     _shell_targets_locked_path,
     _user_input_authorizes_command,
-    _user_input_confirms_single_staged_sms,
     apply_kortex_defaults,
     lint_markdown_slop,
     lint_security_payload,
@@ -55,6 +56,26 @@ from .security_and_locks import (
     normalize_kortex_bulk_ops,
     simulate_edit_file,
 )
+
+
+def _effective_taint_state(
+    m_data: dict[str, Any], conv_id: str, payload: dict[str, Any]
+) -> tuple[list[str], Any, bool]:
+    """Return (taint_sources, taint_turn_sha, force_active), keeping ancestor/cross-turn taints active."""
+    c_reads = m_data.get("conv_reads") or {}
+    c_meta = c_reads.get(conv_id) or {}
+    taint_list = list(c_meta.get("taint_sources") or [])
+    inherited = bool(c_meta.get("taint_inherited"))
+    for anc_key in ("rootConversationId", "parentConversationId"):
+        anc_id = str(payload.get(anc_key) or "").strip()[:12]
+        if anc_id and anc_id != conv_id:
+            anc_meta = c_reads.get(anc_id) or {}
+            for src in anc_meta.get("taint_sources") or ():
+                inherited = True
+                if src not in taint_list:
+                    taint_list.append(src)
+    force_active = inherited or ("INJECTION_DETECTED_IN_RESPONSE" in taint_list)
+    return taint_list, c_meta.get("taint_user_input_sha256"), force_active
 
 
 def evaluate_base_pre_tool_use(
@@ -178,9 +199,10 @@ def evaluate_base_pre_tool_use(
                 if tool_name == "write_file":
                     sim_text = str(args.get("Content") or "")
                 elif os.path.isfile(resolved):
-                    sim_text, sim_err = simulate_edit_file(cur_text, args)
-                    if sim_err or sim_text is None:
+                    sim_text_opt, sim_err = simulate_edit_file(cur_text, args)
+                    if sim_err or sim_text_opt is None:
                         return {"decision": "deny", "reason": sim_err or f"Failed to simulate edit on '{st_label}'."}
+                    sim_text = sim_text_opt
                 else:
                     sim_text = body_text
 
@@ -235,8 +257,9 @@ def evaluate_base_pre_tool_use(
                             if is_append:
                                 sim_text = cur_text + str(args.get("Content") or "")
                             else:
-                                sim_text, _ = simulate_edit_file(cur_text, args)
-                            if sim_text is not None:
+                                sim_text_opt, _ = simulate_edit_file(cur_text, args)
+                                sim_text = sim_text_opt if sim_text_opt is not None else ""
+                            if sim_text:
                                 sim_sec_err = lint_security_payload(
                                     os.path.basename(target_path),
                                     sim_text,
@@ -341,18 +364,11 @@ def evaluate_base_pre_tool_use(
                     f"inside '~/.gemini/config'. Requires '{debug_phrase}'."
                 ),
             }
-        clear_m = EPISTEMIC_CLEAR_CMD_RE.search(cmd_line)
-        if clear_m:
-            flag_tok = clear_m.group(1) or clear_m.group(2)
-            if not auth_cmd_fn(last_user_input, flag_tok):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Epistemic Integrity Gate: '{flag_tok}' resets security/taint telemetry and "
-                        "cannot be self-executed unless the operator explicitly includes "
-                        f"'{flag_tok}' in the current prompt."
-                    ),
-                }
+        audit_lock_err = check_audit_log_shell_locks(
+            cmd_line, last_user_input, in_debug_mode, debug_phrase, EPISTEMIC_CLEAR_FLAG_RE, auth_cmd_fn
+        )
+        if audit_lock_err is not None:
+            return audit_lock_err
         locked_hit = _shell_targets_locked_path(cmd_line, locked_rel_paths)
         if locked_hit and not in_debug_mode:
             return {
@@ -419,11 +435,9 @@ def evaluate_base_pre_tool_use(
         exfil_re = facade_attr("EXFIL_AND_SLOPSQUAT_CMD_RE", EXFIL_AND_SLOPSQUAT_CMD_RE)
         exfil_m = exfil_re.search(cmd_line)
         if exfil_m:
-            m_data = load_manifest_fn(manifest_path)
-            c_meta = (m_data.get("conv_reads") or {}).get(conv_id) or {}
-            taint_list = c_meta.get("taint_sources") or []
-            taint_turn_sha = c_meta.get("taint_user_input_sha256")
-            has_sticky_injection = "INJECTION_DETECTED_IN_RESPONSE" in taint_list
+            taint_list, taint_turn_sha, has_sticky_injection = _effective_taint_state(
+                load_manifest_fn(manifest_path), conv_id, payload
+            )
             active_taint = (
                 taint_list
                 if (has_sticky_injection or not taint_turn_sha or taint_turn_sha == user_input_sha)
@@ -442,10 +456,8 @@ def evaluate_base_pre_tool_use(
                 }
 
     if tool_name in ("search_web", "read_url_content"):
-        m_data_web = load_manifest_fn(manifest_path)
-        c_meta_web = (m_data_web.get("conv_reads") or {}).get(conv_id) or {}
-        taint_list_web = c_meta_web.get("taint_sources") or []
-        if "INJECTION_DETECTED_IN_RESPONSE" in taint_list_web and not in_debug_mode:
+        web_taints, _, _ = _effective_taint_state(load_manifest_fn(manifest_path), conv_id, payload)
+        if "INJECTION_DETECTED_IN_RESPONSE" in web_taints and not in_debug_mode:
             return {
                 "decision": "deny",
                 "reason": (
@@ -502,7 +514,7 @@ def evaluate_base_pre_tool_use(
                         ops_to_check.append((op_t, op_a))
             else:
                 ops_to_check.append((kortex_tool, tool_args))
-            m_data_occ: dict[str, Any] | None = None
+            m_data_k_occ: dict[str, Any] | None = None
             now_dt_occ = now_local(tz_name)
             for op_t, op_a in ops_to_check:
                 nb_id = str(op_a.get("notebook_id") or "").strip()
@@ -510,12 +522,12 @@ def evaluate_base_pre_tool_use(
                 title_str = str(op_a.get("title") or "").strip()
                 requires_occ = op_t != "add_text_source" or bool(re.match(r"^0[0-4]_", title_str))
                 if requires_occ and (nb_id or src_id):
-                    if m_data_occ is None:
-                        m_data_occ = load_manifest_fn(manifest_path)
+                    if m_data_k_occ is None:
+                        m_data_k_occ = load_manifest_fn(manifest_path)
                     read_uuids = set(
-                        ((m_data_occ.get("conv_reads") or {}).get(conv_id) or {}).get("kortex_uuids") or []
+                        ((m_data_k_occ.get("conv_reads") or {}).get(conv_id) or {}).get("kortex_uuids") or []
                     )
-                    v_sources = m_data_occ.get("vault_sources") or {}
+                    v_sources = m_data_k_occ.get("vault_sources") or {}
                     verified = False
                     check_ids = (src_id,) if src_id else (nb_id,)
                     for check_uid in check_ids:
@@ -679,7 +691,8 @@ def evaluate_base_pre_tool_use(
                         ),
                     }
         else:
-            if sub_model in banned_legacy or is_banned_fn(sub_model, registry):
+            browser_flash_rewrite = sub_type == "browser" and sub_model == "flash"
+            if not browser_flash_rewrite and (sub_model in banned_legacy or is_banned_fn(sub_model, registry)):
                 return {
                     "decision": "deny",
                     "reason": (
@@ -696,6 +709,8 @@ def evaluate_base_pre_tool_use(
                         "Switch to an active slot before dispatching subagents."
                     ),
                 }
+            if sub_type == "browser" and sub_model in ("", "inherit", "flash"):
+                return {"decision": "allow", "overwrite": {"Model": _format_subagent_model_label(slot0_default)}}
             if sub_type in BUILTIN_MEDIA_SUBAGENT_TYPES and sub_model in ("", "inherit"):
                 return {"decision": "allow"}
             if sub_model not in valid_sub_models:
@@ -706,5 +721,19 @@ def evaluate_base_pre_tool_use(
                         f"(received {sub_model_raw!r}); dispatch explicit cross-tier workers via swarm pinned to '{slot0_default}'."
                     ),
                 }
+
+    if tool_name == "run_workflow":
+        wf_err = check_run_workflow_pre_tool_gate(
+            args,
+            payload,
+            in_debug_mode=in_debug_mode,
+            any_debug_mode_re=ANY_DEBUG_MODE_RE,
+            registry=_load_model_registry(workspace_root),
+            banned_legacy=facade_attr("BANNED_LEGACY_SUBAGENT_MODELS", BANNED_LEGACY_SUBAGENT_MODELS),
+            check_secret_fn=facade_attr("_check_secret_path", _check_secret_path),
+            is_banned_fn=facade_attr("_is_banned_model", _is_banned_model),
+        )
+        if wf_err is not None:
+            return wf_err
 
     return {"decision": "allow"}

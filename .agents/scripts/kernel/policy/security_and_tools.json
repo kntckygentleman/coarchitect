@@ -1,0 +1,238 @@
+{
+  "dangling_reply_ttl_seconds": 86400,
+  "max_external_lookups": 50,
+  "max_security_incidents": 25,
+  "substantive_date_stamp_delta_bytes": 16,
+  "accountless_kortex_tools": [
+    "get_status",
+    "list_accounts",
+    "rate_kortex",
+    "get_job"
+  ],
+  "kortex_bulk_supported_tools": [
+    "add_text_source",
+    "add_url_source",
+    "ask_question",
+    "assign_source_to_folder",
+    "bulk_assign_source_organizers",
+    "create_notebook",
+    "generate_artifact",
+    "generate_audio_overview",
+    "get_notebook",
+    "list_artifacts",
+    "list_sources",
+    "move_notebook_to_collection",
+    "rename_notebook",
+    "set_favorite",
+    "set_notebook_language",
+    "tag_notebook",
+    "tag_source",
+    "untag_notebook"
+  ],
+  "kortex_occ_tools": [
+    "update_notebooklm_note",
+    "set_source_note",
+    "rename_source",
+    "rename_notebook",
+    "add_text_source"
+  ],
+  "kortex_mutation_tools": [
+    "add_text_source",
+    "add_url_source",
+    "add_google_doc",
+    "sync_google_docs",
+    "create_notebook",
+    "rename_notebook",
+    "rename_source",
+    "create_notebooklm_note",
+    "update_notebooklm_note",
+    "set_source_note",
+    "set_source_highlight",
+    "save_chat_to_note",
+    "convert_note_to_source",
+    "bulk",
+    "batch_to_vault",
+    "import_pipeline"
+  ],
+  "host_config_locked_rel_paths": [
+    ".gemini/config/config.json",
+    ".gemini/config/mcp_config.json",
+    ".gemini/config/hooks.json"
+  ],
+  "exogenous_lookup_tools": [
+    "mcp_gemini-api_gemini-api-docs_gemini_search_docs",
+    "mcp_gemini-api_gemini-api-docs_gemini_get_doc",
+    "search_web",
+    "read_url_content",
+    "search_marketplace"
+  ],
+  "tier_1_spec_domains": [
+    "docs.python.org",
+    "peps.python.org",
+    "packaging.python.org",
+    "antigravity.google",
+    "ai.google.dev",
+    "aistudio.google.com",
+    "cloud.google.com",
+    "firebase.google.com",
+    "developer.android.com",
+    "developer.chrome.com",
+    "web.dev",
+    "w3.org",
+    "rfc-editor.org",
+    "ietf.org",
+    "modelcontextprotocol.io",
+    "developer.mozilla.org",
+    "sqlite.org",
+    "postgresql.org",
+    "git-scm.com",
+    "typescriptlang.org",
+    "nodejs.org",
+    "rust-lang.org",
+    "go.dev"
+  ],
+  "tier_2_practitioner_domains": [
+    "github.com",
+    "raw.githubusercontent.com",
+    "arxiv.org",
+    "dl.acm.org",
+    "ieee.org",
+    "usenix.org",
+    "simonwillison.net",
+    "eugeneyan.com",
+    "hamel.dev",
+    "shreyashankar.com",
+    "lilianweng.github.io",
+    "huyenchip.com",
+    "anthropic.com",
+    "openai.com",
+    "deepmind.google",
+    "stanford.edu",
+    "berkeley.edu",
+    "mit.edu",
+    "llmstxt.org",
+    "context7.com",
+    "swebench.com"
+  ],
+  "valid_subagent_models": [
+    "",
+    "inherit"
+  ],
+  "banned_legacy_subagent_models": [
+    "flash",
+    "flash_lite",
+    "pro"
+  ],
+  "builtin_media_subagent_types": [
+    "browser",
+    "image-generator"
+  ],
+  "worker_subagent_types": [
+    "sms-triage-worker",
+    "comms-triage-worker",
+    "research"
+  ],
+  "default_model_registry": {
+    "slots": {
+      "slot_0_mechanical": {
+        "default": "gemini-helium-low",
+        "allowed": [
+          "gemini-helium-low",
+          "gemini-4-helium-low",
+          "gemini-4-hydrogen-low",
+          "haiku",
+          "claude-haiku"
+        ],
+        "api_model": "gemini-helium",
+        "fallback_api_model": "gemini-4-hydrogen"
+      },
+      "slot_1_workhorse": {
+        "default": "gemini-helium-high",
+        "allowed": [
+          "gemini-helium-medium",
+          "gemini-helium-high",
+          "gemini-helium-xhigh",
+          "gemini-helium-tiered-high",
+          "gemini-4-helium-medium",
+          "gemini-4-helium-high",
+          "gemini-4-helium-xhigh",
+          "gemini-4-hydrogen-medium",
+          "gemini-4-hydrogen-high",
+          "gemini-4-hydrogen-xhigh",
+          "gemini-4-hydrogen-tiered-high",
+          "gemini-4-hydrogen-tiered-xhigh",
+          "sonnet",
+          "claude-sonnet"
+        ],
+        "api_model": "gemini-helium",
+        "fallback_api_model": "gemini-4-hydrogen"
+      },
+      "slot_2_engineer": {
+        "default": "gemini-4-neon-high",
+        "allowed": [
+          "gemini-4-neon-low",
+          "gemini-4-neon-medium",
+          "gemini-4-neon-high",
+          "gemini-4-neon-xhigh",
+          "gemini-pro-orchestrator-neon"
+        ],
+        "api_model": "gemini-4-neon"
+      },
+      "slot_3_architect": {
+        "default": "gemini-4-carbon-high",
+        "allowed": [
+          "gemini-4-carbon-low",
+          "gemini-4-carbon-medium",
+          "gemini-4-carbon-high",
+          "gemini-pro-orchestrator",
+          "opus",
+          "claude-opus"
+        ],
+        "api_model": "gemini-4-carbon"
+      },
+      "slot_qc_independent": {
+        "default": "claude-opus-5-5-high",
+        "allowed": [
+          "claude-sonnet-5-5-low",
+          "claude-sonnet-5-5-medium",
+          "claude-sonnet-5-5-high",
+          "claude-opus-5-5-low",
+          "claude-opus-5-5-medium",
+          "claude-opus-5-5-high"
+        ],
+        "pinned_family": "claude",
+        "ring": 1
+      }
+    },
+    "auto_inherit_slots": [
+      "slot_0_mechanical",
+      "slot_1_workhorse",
+      "slot_2_engineer",
+      "slot_3_architect"
+    ],
+    "worker_inherit_slots": [
+      "slot_0_mechanical",
+      "slot_1_workhorse",
+      "slot_2_engineer",
+      "slot_3_architect"
+    ],
+    "explicit_flag_inherit_slots": [],
+    "runtime_model_aliases": {
+      "gemini-flash-worker-agy": "slot_1_workhorse"
+    },
+    "banned_legacy_patterns": [
+      "flash",
+      "flash_lite",
+      "pro",
+      "argon",
+      "gemini-4-argon",
+      "gemini-3.5-*",
+      "gemini-3.*",
+      "gemini-3.8-*",
+      "gemini-2.*",
+      "gemini-1.*",
+      "gemini-4-argon-*",
+      "gemini-pro-orchestrator-argon"
+    ]
+  }
+}

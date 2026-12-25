@@ -230,7 +230,7 @@ class BootstrapAndCrossIdeTests(unittest.TestCase):
         self.assertLessEqual(len(readme_lines), 180, f"README.md has {len(readme_lines)} lines (>180)")
 
         for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
-            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", ".venv", "venv", "scratch")]
+            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", ".venv", "venv", "scratch", ".mypy_cache", ".ruff_cache")]
             for fn in filenames:
                 if not fn.lower().endswith(".md"):
                     continue
@@ -246,7 +246,7 @@ class BootstrapAndCrossIdeTests(unittest.TestCase):
     def test_07_repo_has_zero_host_user_paths_and_private_markers(self) -> None:
         host_re = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+")
         for dirpath, dirnames, filenames in os.walk(REPO_ROOT):
-            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", ".venv", "venv", "scratch")]
+            dirnames[:] = [d for d in dirnames if d not in (".git", "__pycache__", ".venv", "venv", "scratch", ".mypy_cache", ".ruff_cache")]
             for fn in filenames:
                 fp = Path(dirpath) / fn
                 raw = fp.read_bytes()

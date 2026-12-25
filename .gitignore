@@ -2,6 +2,8 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.mypy_cache/
+.ruff_cache/
 .venv/
 venv/
 env/
@@ -31,6 +33,10 @@ state/.pre_tool_hashes.json
 state/epistemic_manifest.json
 state/anti_wirehead_status.json
 state/anti_wirehead_report.md
+state/memory_index.sqlite
+state/memory_index.sqlite-wal
+state/memory_index.sqlite-shm
+state/*.lock
 
 # Scratch & clean-room iteration sandboxes
 scratch/

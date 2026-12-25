@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import glob
 import hashlib
 import json
@@ -10,6 +11,7 @@ import re
 from typing import Any, Callable
 
 from .constants import (
+    DANGLING_REPLY_TTL_SECONDS,
     GENESIS_HASH,
     MAX_AUDIT_LOG_BYTES,
     MAX_BAK_SEGMENTS,
@@ -94,6 +96,102 @@ def update_epistemic_manifest_atomic(
                 os.fsync(tf.fileno())
             os.replace(tmp_path, manifest_path)
             return result
+
+
+MAX_CONV_READS = 32
+
+
+def _parse_iso_local_ts(raw_ts: Any, tz_info: Any = None) -> datetime | None:
+    if not raw_ts or not isinstance(raw_ts, str):
+        return None
+    cleaned = raw_ts.strip()
+    if not cleaned:
+        return None
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    tz = tz_info or now_local().tzinfo
+    return dt.replace(tzinfo=tz) if dt.tzinfo is None else dt.astimezone(tz)
+
+
+def _conv_read_protected_state(data: dict[str, Any], now_val: datetime) -> tuple[bool, set[str]]:
+    """Return (frozen, protected_conv_ids), scoping incidents and active STAGED replies to their conv_id."""
+    protected_ids: set[str] = set()
+    sec_list = data.get("security_incidents")
+    if sec_list is not None:
+        if not isinstance(sec_list, list):
+            return True, set()
+        for inc in sec_list:
+            if not isinstance(inc, dict):
+                return True, set()
+            if not inc.get("acknowledged"):
+                inc_cid = str(inc.get("conv_id") or "").strip()
+                if not inc_cid:
+                    return True, protected_ids
+                protected_ids.add(inc_cid)
+    rpl_map = data.get("staged_replies")
+    if rpl_map is not None:
+        if not isinstance(rpl_map, dict):
+            return True, set()
+        for rmeta in rpl_map.values():
+            if not isinstance(rmeta, dict):
+                return True, protected_ids
+            if str(rmeta.get("status") or "").upper() != "STAGED":
+                continue
+            r_cid = str(rmeta.get("conv_id") or "").strip()
+            if r_cid:
+                protected_ids.add(r_cid)
+            rpl_dt = _parse_iso_local_ts(rmeta.get("ts") or rmeta.get("staged_at"), now_val.tzinfo)
+            if rpl_dt is None or (now_val - rpl_dt).total_seconds() < DANGLING_REPLY_TTL_SECONDS:
+                if not r_cid:
+                    return True, protected_ids
+                protected_ids.add(r_cid)
+    return False, protected_ids
+
+
+def prune_inactive_conv_reads(
+    data: dict[str, Any],
+    *,
+    now_dt: datetime | None = None,
+    inactive_days: int = 14,
+    active_conv_id: str = "",
+) -> list[str]:
+    """Prune conv_reads entries strictly older than inactive_days unless protected by taint/incident/draft."""
+    if not isinstance(data, dict):
+        return []
+    conv_map = data.get("conv_reads")
+    if not isinstance(conv_map, dict) or not conv_map or inactive_days < 0:
+        return []
+    now_val = now_dt or now_local()
+    tz = now_val.tzinfo
+    frozen, protected_ids = _conv_read_protected_state(data, now_val)
+    if frozen:
+        return []
+    to_prune: list[str] = []
+    for cid, cmeta in list(conv_map.items()):
+        if not cid or cid == active_conv_id or cid in protected_ids or not isinstance(cmeta, dict):
+            continue
+        if cmeta.get("state_reconciled") is False:
+            continue
+        if "INJECTION_DETECTED_IN_RESPONSE" in (cmeta.get("taint_sources") or ()):
+            continue
+        times = [
+            dt
+            for dt in (
+                _parse_iso_local_ts(cmeta.get("updated_at"), tz),
+                _parse_iso_local_ts(cmeta.get("last_code_mut_ts"), tz),
+                _parse_iso_local_ts(cmeta.get("tainted_at"), tz),
+            )
+            if dt is not None
+        ]
+        if times and (now_val - max(times)).total_seconds() > inactive_days * 86400:
+            to_prune.append(cid)
+    for cid in to_prune:
+        conv_map.pop(cid, None)
+    return to_prune
 
 
 def prune_staged_replies(rpl_map: dict[str, Any]) -> None:
@@ -326,9 +424,90 @@ def _atomic_stamp_state_cache_date(path: str, today_iso: str) -> None:
             count=1,
         )
         if updated != txt:
-            tmp_p = f"{path}.tmp"
+            tmp_p = f"{path}.{os.getpid()}.tmp"
             with open(tmp_p, "w", encoding="utf-8") as tf:
                 tf.write(updated)
             os.replace(tmp_p, path)
     except OSError:
         pass
+
+
+def apply_conv_reads_decay_and_evict(
+    data: dict[str, Any],
+    *,
+    now_ts: datetime,
+    conv_id: str,
+    ancestor_conv_ids: tuple[str, ...] = (),
+) -> None:
+    """Decay stale non-sticky taints (>24h) and enforce bounded sticky (128) + clean (32) LRU caps."""
+    conv_map = data.setdefault("conv_reads", {})
+    prune_inactive_conv_reads(data, now_dt=now_ts, inactive_days=14, active_conv_id=conv_id)
+    decay_cutoff = now_ts - timedelta(hours=24)
+    for old_cid, old_meta in conv_map.items():
+        if old_cid == conv_id or not isinstance(old_meta, dict):
+            continue
+        old_taints = old_meta.get("taint_sources") or []
+        if not old_taints:
+            continue
+        ref_dt = _parse_iso_local_ts(old_meta.get("tainted_at") or old_meta.get("updated_at"), now_ts.tzinfo)
+        if ref_dt is not None and ref_dt < decay_cutoff:
+            kept_t = [t for t in old_taints if t == "INJECTION_DETECTED_IN_RESPONSE"]
+            old_meta["taint_sources"] = kept_t
+            if not kept_t:
+                old_meta.pop("tainted_at", None)
+                old_meta.pop("taint_user_input_sha256", None)
+                old_meta.pop("taint_inherited", None)
+    if len(conv_map) <= MAX_CONV_READS:
+        return
+    _overflow_frozen, base_protected = _conv_read_protected_state(data, now_ts)
+    protected_ids = set(base_protected) | set(ancestor_conv_ids)
+    sticky_cands: list[tuple[datetime, str]] = []
+    evict_cands: list[tuple[datetime, str]] = []
+    for k_cid, k_meta in conv_map.items():
+        k_dt = (
+            max(
+                (
+                    dt
+                    for dt in (
+                        _parse_iso_local_ts(k_meta.get("updated_at"), now_ts.tzinfo),
+                        _parse_iso_local_ts(k_meta.get("last_code_mut_ts"), now_ts.tzinfo),
+                        _parse_iso_local_ts(k_meta.get("tainted_at"), now_ts.tzinfo),
+                    )
+                    if dt is not None
+                ),
+                default=datetime.min.replace(tzinfo=now_ts.tzinfo),
+            )
+            if isinstance(k_meta, dict)
+            else datetime.min.replace(tzinfo=now_ts.tzinfo)
+        )
+        if isinstance(k_meta, dict) and (
+            "INJECTION_DETECTED_IN_RESPONSE" in (k_meta.get("taint_sources") or ())
+            or (k_meta.get("taint_sources") and k_dt >= decay_cutoff)
+        ):
+            sticky_cands.append((k_dt, k_cid))
+            continue
+        if k_cid == conv_id or k_cid in protected_ids:
+            continue
+        if isinstance(k_meta, dict) and k_meta.get("state_reconciled") is False:
+            continue
+        evict_cands.append((k_dt, k_cid))
+    sticky_cands.sort(key=lambda item: item[0])
+    sticky_excess = len(sticky_cands) - 128
+    for _, ev_sid in sticky_cands:
+        if sticky_excess <= 0:
+            break
+        if ev_sid == conv_id or ev_sid in protected_ids:
+            continue
+        if conv_map.pop(ev_sid, None) is not None:
+            sticky_excess -= 1
+    evict_cands.sort(key=lambda item: item[0])
+    non_sticky_budget = MAX_CONV_READS - 1 if conv_id not in conv_map else MAX_CONV_READS
+    non_sticky_total = sum(
+        1
+        for k_meta in conv_map.values()
+        if not (isinstance(k_meta, dict) and "INJECTION_DETECTED_IN_RESPONSE" in (k_meta.get("taint_sources") or ()))
+    )
+    while non_sticky_total > non_sticky_budget and evict_cands:
+        _, ev_cid = evict_cands.pop(0)
+        if conv_map.pop(ev_cid, None) is not None:
+            non_sticky_total -= 1

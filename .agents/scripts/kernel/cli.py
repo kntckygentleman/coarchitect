@@ -18,6 +18,7 @@ def dispatch_hook_cli(
     pre_handler: Callable[[dict[str, Any]], dict[str, Any]],
     post_handler: Callable[[dict[str, Any]], dict[str, Any]],
     session_handler: Callable[[dict[str, Any]], dict[str, Any]],
+    pre_invocation_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     stop_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     tz_name: str | None = None,
 ) -> None:
@@ -135,6 +136,20 @@ def dispatch_hook_cli(
             }
     elif event_name == "PostToolUse":
         out = post_handler(payload)
+    elif event_name == "PreInvocation":
+        if parse_err is not None or pre_invocation_handler is None:
+            out = {}
+        else:
+            try:
+                out = pre_invocation_handler(payload)
+            except Exception as exc:
+                try:
+                    os.makedirs(os.path.dirname(err_log_path), exist_ok=True)
+                    with open(err_log_path, "a", encoding="utf-8") as ef:
+                        ef.write(f"[{now_local(tz_name).isoformat()}] PreInvocation error: {exc}\n")
+                except OSError:
+                    pass
+                out = {}
     elif event_name == "Stop":
         if parse_err is not None:
             out = {"decision": "stop"}

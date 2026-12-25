@@ -34,7 +34,57 @@ from .constants import (
     _extract_gate_id,
     now_local,
 )
-from .security_and_locks import file_sha256_and_size, git_head_short, lint_markdown_slop
+from .schemas import StopDecision
+from .security_and_locks import _classify_file_target, file_sha256_and_size, git_head_short, lint_markdown_slop
+
+_VERIFY_CMD_RE = re.compile(
+    r"(?:^|[;&|]\s*|\b(?:python3?(?:\.\d+)?|uv\s+run|poetry\s+run|env\s+\S+)\s+(?:-m\s+)?)"
+    r"(?:(?:\S*/)?\.venv/bin/)?(?:unittest|pytest|ruff|mypy|harness-audit|anti-wirehead|anti_wirehead\.py|(?:\S*/)?audit_log\.py\s+(?:harness-audit|anti-wirehead|verify))\b",
+    re.IGNORECASE,
+)
+_VERIFY_META_ONLY_RE = re.compile(
+    r"^\s*(?:(?:\S*/)?\.venv/bin/)?(?:ruff|mypy|pytest)\s+(?:--version|-V|--help|-h)\s*$",
+    re.IGNORECASE,
+)
+_VERIFY_FAIL_RE = re.compile(
+    r"(?:Command exited with code [1-9]\d*|Hook blocked|Encountered error|\bFAILED\b|\bFound [1-9]\d* error|:\d+:\s*error:)"
+)
+
+
+def _unwrap_tc_arg(val: Any) -> str:
+    s = "" if val is None else str(val)
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, str):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+    return s
+
+
+def _extract_claude_tool_calls(step: dict[str, Any]) -> list[dict[str, Any]]:
+    msg = step.get("message")
+    raw_content = msg.get("content") if isinstance(msg, dict) else step.get("content")
+    if not isinstance(raw_content, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for blk in raw_content:
+        if not isinstance(blk, dict) or blk.get("type") != "tool_use":
+            continue
+        t_name = str(blk.get("name") or "")
+        raw_in = blk.get("input")
+        t_in: dict[str, Any] = raw_in if isinstance(raw_in, dict) else {}
+        if t_name in ("Write", "Edit", "MultiEdit"):
+            out.append({
+                "name": "write_file" if t_name == "Write" else "edit_file",
+                "args": {"Path": str(t_in.get("file_path") or t_in.get("path") or "")},
+            })
+        elif t_name == "Bash":
+            out.append({"name": "run_command", "args": {"CommandLine": str(t_in.get("command") or t_in.get("cmd") or "")}})
+        else:
+            out.append({"name": t_name, "args": dict(t_in)})
+    return out
 
 _SPOKEN_MD_TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$", re.MULTILINE)
 _SPOKEN_BLOCKQUOTE_LINE_RE = re.compile(r"^\s*>.*$", re.MULTILINE)
@@ -262,8 +312,12 @@ def _read_stop_transcript_steps(transcript_path: str) -> list[dict[str, Any]]:
                             steps.append({"type": "USER_INPUT", "content": txt})
                     elif st_type == "assistant":
                         txt = _extract_claude_step_text(obj)
-                        if txt:
-                            steps.append({"type": "PLANNER_RESPONSE", "content": txt})
+                        tcs = _extract_claude_tool_calls(obj)
+                        if txt or tcs:
+                            norm_step: dict[str, Any] = {"type": "PLANNER_RESPONSE", "content": txt}
+                            if tcs:
+                                norm_step["tool_calls"] = tcs
+                            steps.append(norm_step)
                     else:
                         steps.append(obj)
     except OSError:
@@ -501,6 +555,84 @@ def evaluate_operational_stop(
                 + "; ".join(veto_reasons)
                 + ". Rewrite concisely in plain human prose without unprompted typology jargon, "
                 "em/en dashes, contrast frames, or banned filler vocabulary."
+            ),
+        }
+    return {"decision": "stop"}
+
+
+def evaluate_unverified_code_edit_stop_backstop(
+    payload: dict[str, Any],
+    *,
+    workspace_root: str = WORKSPACE_ROOT,
+) -> StopDecision:
+    """Block turn end once when production/test .py files changed without a subsequent verify command."""
+    if not isinstance(payload, dict):
+        return {"decision": "stop"}
+    if (
+        bool(payload.get("continuationActive"))
+        or bool(payload.get("stop_hook_active"))
+        or int(payload.get("executionNum") or 0) > 0
+    ):
+        return {"decision": "stop"}
+    term_reason = str(payload.get("terminationReason") or "")
+    if term_reason and term_reason != "NO_TOOL_CALL":
+        return {"decision": "stop"}
+    steps = _read_stop_transcript_steps(str(payload.get("transcriptPath") or payload.get("transcript_path") or ""))
+    if not steps:
+        return {"decision": "stop"}
+    last_user_idx = -1
+    for idx, step in enumerate(steps):
+        if step.get("type") == "USER_INPUT":
+            last_user_idx = idx
+    tail_steps = steps[last_user_idx + 1 :] if last_user_idx >= 0 else steps
+    boundary_idx = -1
+    for idx, step in enumerate(tail_steps):
+        if step.get("type") in ("SYSTEM_MESSAGE", "SYSTEM", "EPHEMERAL_MESSAGE"):
+            low = str(step.get("content") or "").lstrip().lower()
+            if low.startswith("[plan review]") or "[plan review due]" in low[:80] or "[message] timestamp=" in low:
+                boundary_idx = idx
+    if boundary_idx >= 0:
+        tail_steps = tail_steps[boundary_idx + 1 :]
+    for st in tail_steps:
+        if st.get("type") in ("SYSTEM_MESSAGE", "SYSTEM", "EPHEMERAL_MESSAGE"):
+            st_txt = str(st.get("content") or "")
+            if "UNVERIFIED CODE EDIT BACKSTOP:" in st_txt or "Stop hook blocked termination:" in st_txt:
+                return {"decision": "stop"}
+        if "Tool is running as a background task with task id:" in str(st.get("content") or ""):
+            return {"decision": "stop"}
+        for tc in (st.get("tool_calls") or []):
+            if isinstance(tc, dict) and str(tc.get("name") or "") in ("invoke_subagent", "run_workflow", "exit_plan_mode"):
+                return {"decision": "stop"}
+    last_py_edit_idx = -1
+    verify_cmds: list[int] = []
+    for idx, st in enumerate(tail_steps):
+        nxt_txt = str(tail_steps[idx + 1].get("content") or "") if idx + 1 < len(tail_steps) else ""
+        tcs = [tc for tc in (st.get("tool_calls") or []) if isinstance(tc, dict)]
+        step_err = any(tok in nxt_txt for tok in ("Hook blocked", "denied", "Encountered error"))
+        for tc in tcs:
+            tname = str(tc.get("name") or "")
+            raw_targs = tc.get("args")
+            targs: dict[str, Any] = raw_targs if isinstance(raw_targs, dict) else {}
+            if tname in ("edit_file", "write_file"):
+                p_str = _unwrap_tc_arg(targs.get("Path"))
+                base_p = os.path.basename(p_str)
+                edit_failed = step_err and (len(tcs) == 1 or not base_p or base_p in nxt_txt)
+                if not edit_failed and p_str.lower().endswith(".py") and _classify_file_target(p_str, workspace_root) == "CODE_SYSTEM":
+                    last_py_edit_idx = idx
+            elif tname == "run_command":
+                cmd_s = _unwrap_tc_arg(targs.get("CommandLine"))
+                if (
+                    _VERIFY_CMD_RE.search(cmd_s)
+                    and not _VERIFY_META_ONLY_RE.match(cmd_s)
+                    and not _VERIFY_FAIL_RE.search(nxt_txt)
+                ):
+                    verify_cmds.append(idx)
+    if last_py_edit_idx >= 0 and not any(v_idx > last_py_edit_idx for v_idx in verify_cmds):
+        return {
+            "decision": "continue",
+            "reason": (
+                "UNVERIFIED CODE EDIT BACKSTOP: Modified production/test Python file(s) in this turn "
+                "without a subsequent test or lint run. Run unittest, ruff, mypy, or harness-audit to verify before finishing."
             ),
         }
     return {"decision": "stop"}

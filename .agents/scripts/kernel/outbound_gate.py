@@ -14,8 +14,8 @@ from .security_and_locks import (
     _user_input_confirms_single_staged_sms,
 )
 
-_OUTBOUND_SCRIPTS = ("outbound_comms_gate.py", "beeper_triage.py")
-_OUTBOUND_MENTION_RE = re.compile(r"(?:outbound_comms_gate|beeper_triage)\.py", re.IGNORECASE)
+_OUTBOUND_SCRIPTS = ("outbound_comms_gate.py",)
+_OUTBOUND_MENTION_RE = re.compile(r"outbound_comms_gate\.py", re.IGNORECASE)
 _SHELL_SEP_CHARS = frozenset(";&|()\n")
 _TRANSPORT_FLAG_RE = re.compile(
     r"^--t(?:r(?:a(?:n(?:s(?:p(?:o(?:r(?:t(?:-[a-z-]*)?)?)?)?)?)?)?)?)?$"
@@ -480,12 +480,21 @@ def evaluate_outbound_comms_pre_tool_gate(
                     if k_rec.upper() == rpl_id.upper():
                         rpl_id, rpl_rec = k_rec, v_rec
                         break
+        now_dt = now_local(tz_name)
         if not isinstance(rpl_rec, dict) or rpl_rec.get("status") != "STAGED":
             return {
                 "decision": "deny",
                 "reason": (
                     f"Outbound Approval Gate: Approval ID '{rpl_id}' is not in STAGED state in "
                     "epistemic_manifest.json. Stage the draft first via 'stage-reply' or 'stage-email'."
+                ),
+            }
+        if not _is_staged_reply_active(rpl_rec, now_dt):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Outbound Approval Gate: Approval ID '{rpl_id}' has expired (>24h) in "
+                    "epistemic_manifest.json. Re-stage the draft via 'stage-reply' or 'stage-email' before sending."
                 ),
             }
         staged_input_sha = str(rpl_rec.get("user_input_sha256") or "").strip()
@@ -498,7 +507,6 @@ def evaluate_outbound_comms_pre_tool_gate(
                     "to the operator and wait for their confirmation turn."
                 ),
             }
-        now_dt = now_local(tz_name)
         pending_count = sum(
             1
             for v in (staged_map.values() if isinstance(staged_map, dict) else ())
@@ -515,4 +523,223 @@ def evaluate_outbound_comms_pre_tool_gate(
                     f"(referencing '{rpl_id}' or an affirmative reply when one draft is pending)."
                 ),
             }
+    return None
+
+
+def _check_drop_reply_target_auth(cmd_seg: str, last_user_input: str, auth_cmd_fn: Callable[..., bool]) -> dict[str, Any] | None:
+    """Enforce single-flag, per-ID, and uppercase-ALL grammar on `audit_log.py epistemic --drop-reply`."""
+    matches = list(re.finditer(r"--drop-reply(?:=|\s+)(?:'([^']*)'|\"([^\"]*)\"|(\S+))", cmd_seg, re.IGNORECASE))
+    if not matches:
+        return {
+            "decision": "deny",
+            "reason": "Epistemic Integrity Gate: '--drop-reply' requires an explicit RPL-xxxxxx ID or uppercase ALL.",
+        }
+    if len(matches) > 1:
+        return {
+            "decision": "deny",
+            "reason": "Epistemic Integrity Gate: Duplicate '--drop-reply' flags are blocked; pass exactly one RPL-xxxxxx ID or uppercase ALL.",
+        }
+    m = matches[0]
+    target = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+    grammar_all = False
+    grammar_ids: set[str] = set()
+    for gm in _DROP_GRAMMAR_RE.finditer(last_user_input or ""):
+        if not auth_cmd_fn(last_user_input, gm.group("verb")):
+            continue
+        for tok in re.findall(rf"{_RPL_TOKEN_PAT}|ALL|all", gm.group("targets"), re.IGNORECASE):
+            if tok == "ALL":
+                try:
+                    if bool(auth_cmd_fn(last_user_input, "ALL", True)):
+                        grammar_all = True
+                except TypeError:
+                    pass
+            elif _RPL_FULL_RE.fullmatch(tok) and auth_cmd_fn(last_user_input, tok.upper()):
+                grammar_ids.add(tok.upper())
+    if target.upper() == "ALL":
+        if not grammar_all:
+            return {
+                "decision": "deny",
+                "reason": "Epistemic Integrity Gate: '--drop-reply ALL' requires explicit uppercase 'ALL' drop authorization in the current prompt.",
+            }
+        return None
+    if not _RPL_FULL_RE.fullmatch(target):
+        return {
+            "decision": "deny",
+            "reason": f"Epistemic Integrity Gate: Invalid '--drop-reply' target '{target}'. Pass an exact RPL-xxxxxx ID or uppercase ALL.",
+        }
+    if target.upper() not in grammar_ids:
+        return {
+            "decision": "deny",
+            "reason": f"Epistemic Integrity Gate: '--drop-reply {target}' requires explicit operator authorization for '{target}' in the current prompt.",
+        }
+    return None
+
+
+def check_audit_log_shell_locks(
+    cmd_line: str,
+    last_user_input: str,
+    in_debug_mode: bool,
+    debug_phrase: str,
+    clear_flag_re: re.Pattern[str],
+    auth_cmd_fn: Callable[..., bool],
+) -> dict[str, Any] | None:
+    """Enforce epistemic clear flags, mcp-pins locks, and env-override locks on raw + decoded shell text."""
+    if in_debug_mode:
+        return None
+    scan = _scan_shell_text(cmd_line)
+    decoded_txt = str(scan.get("decoded_text") or "")
+    dequoted_txt = re.sub(r"['\"\\]+", "", decoded_txt)
+    raw_views = (cmd_line, decoded_txt, dequoted_txt, str(scan.get("shlex_text") or ""))
+    views = tuple(dict.fromkeys(v for v in raw_views if v))
+    mentions_audit = any(re.search(r"\baudit_log\.py\b", v, re.IGNORECASE) for v in views)
+    if mentions_audit and (scan.get("has_cmd_subst") or scan.get("malformed")):
+        return {
+            "decision": "deny",
+            "reason": (
+                "Core Architecture Lock (Shell Guard): Cannot verify 'audit_log.py' command containing "
+                "command substitution or malformed shell syntax outside debug mode."
+            ),
+        }
+    for view in views:
+        if re.search(r"(?:^|[\s;&|(`])(?:env\s+(?:\S+=\S+\s+)*|export\s+)?COARCHITECT_MCP_ROOT=", view):
+            return {
+                "decision": "deny",
+                "reason": f"Core Architecture Lock (Shell Guard): Inline 'COARCHITECT_MCP_ROOT=' overrides require '{debug_phrase}'.",
+            }
+        if mentions_audit and re.search(r"(?:^|[\s;&|(`])(?:env\s+(?:\S+=\S+\s+)*|export\s+)?COARCHITECT_MANIFEST_PATH=", view):
+            return {
+                "decision": "deny",
+                "reason": f"Core Architecture Lock (Shell Guard): Inline 'COARCHITECT_MANIFEST_PATH=' overrides on 'audit_log.py' require '{debug_phrase}'.",
+            }
+        for cmd_seg in re.split(r"[;&|\n]+", view):
+            if not re.search(r"\baudit_log\.py\b", cmd_seg, re.IGNORECASE):
+                continue
+            if re.search(r"\bmcp-pins\b[^\n;|&]*(?:--refresh|--mcp-root|--pins-path)\b", cmd_seg, re.IGNORECASE):
+                return {
+                    "decision": "deny",
+                    "reason": f"Core Architecture Lock (Shell Guard): 'audit_log.py mcp-pins' override flags (--refresh/--mcp-root/--pins-path) require '{debug_phrase}'.",
+                }
+            is_epistemic_sub = bool(re.search(r"\bepistemic\b", cmd_seg, re.IGNORECASE))
+            for clear_m in clear_flag_re.finditer(cmd_seg):
+                flag_tok = clear_m.group(1) or clear_m.group(2) or ""
+                fl_low = flag_tok.lower()
+                if fl_low == "--drop-reply":
+                    drop_err = _check_drop_reply_target_auth(cmd_seg, last_user_input, auth_cmd_fn)
+                    if drop_err is not None:
+                        return drop_err
+                    continue
+                if fl_low == "clear-taint" and not is_epistemic_sub:
+                    is_auth = auth_cmd_fn(last_user_input, "clear-taint") or auth_cmd_fn(last_user_input, "--clear-taint")
+                elif fl_low == "--clear-taint":
+                    is_auth = auth_cmd_fn(last_user_input, "--clear-taint")
+                else:
+                    is_auth = auth_cmd_fn(last_user_input, flag_tok)
+                if not is_auth:
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"Epistemic Integrity Gate: '{flag_tok}' resets security/taint telemetry and "
+                            f"cannot be self-executed unless the operator explicitly includes '{flag_tok}' in the current prompt."
+                        ),
+                    }
+    return None
+
+
+def check_run_workflow_pre_tool_gate(
+    args: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    in_debug_mode: bool,
+    any_debug_mode_re: re.Pattern[str],
+    registry: dict[str, Any],
+    banned_legacy: frozenset[str] | set[str],
+    check_secret_fn: Callable[[str, bool], str | None],
+    is_banned_fn: Callable[[str, dict[str, Any]], bool],
+) -> dict[str, Any] | None:
+    """Validate run_workflow ScriptPath secret/size bounds, debug-header injection, and model tiering."""
+    import json
+
+    wf_script = str(args.get("Script") or "")
+    wf_path = str(args.get("ScriptPath") or "").strip()
+    wf_desc = str(args.get("Description") or "")
+    wf_args_txt = json.dumps(args.get("Args") or {}, ensure_ascii=False)
+    wf_script_full = wf_script
+    if wf_path:
+        wf_sec_err = check_secret_fn(wf_path, in_debug_mode)
+        if wf_sec_err:
+            return {"decision": "deny", "reason": wf_sec_err}
+        resolved_wf = os.path.realpath(os.path.abspath(os.path.expanduser(wf_path)))
+        if os.path.isfile(resolved_wf):
+            if os.path.getsize(resolved_wf) > 262144:
+                return {
+                    "decision": "deny",
+                    "reason": "Workflow Security Gate: 'run_workflow' ScriptPath exceeds 256 KB scan ceiling; split the script before executing.",
+                }
+            try:
+                with open(resolved_wf, "r", encoding="utf-8", errors="replace") as wff:
+                    wf_script_full += "\n" + wff.read()
+            except OSError:
+                return {
+                    "decision": "deny",
+                    "reason": "Workflow Security Gate: Could not read 'run_workflow' ScriptPath for pre-flight scanning.",
+                }
+    wf_dbg_re = re.compile(
+        r"(?:^|[\r\n>'\"`])\s*\[\s*[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?\s+debug\s+mode\s*\]",
+        re.IGNORECASE,
+    )
+    if not in_debug_mode and any(
+        any_debug_mode_re.search(s) or wf_dbg_re.search(s)
+        for s in (wf_script_full, wf_desc, wf_args_txt)
+    ):
+        return {
+            "decision": "deny",
+            "reason": (
+                "Subagent Privilege-Escalation Gate: 'run_workflow' cannot inject a "
+                "'[... Debug Mode]' header when the parent session is not in debug mode."
+            ),
+        }
+    parent_model = str(payload.get("modelName") or "").strip()
+    if is_banned_fn(parent_model, registry):
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Workflow Model Tiering Gate: Parent model {parent_model!r} matches a banned legacy pattern. "
+                "Switch to an active slot before dispatching 'run_workflow'."
+            ),
+        }
+    for wf_mod_m in re.finditer(r"""\bmodel\s*=\s*['"]([^'"]+)['"]""", wf_script_full, re.IGNORECASE):
+        m_raw = wf_mod_m.group(1).strip()
+        m_low = m_raw.lower()
+        if m_low in banned_legacy or is_banned_fn(m_low, registry):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Workflow Model Tiering Gate: Legacy model alias {m_raw!r} is banned in 'run_workflow' "
+                    "(omit model or use model='inherit' on active slot parents)."
+                ),
+            }
+
+    def _walk_args_models(obj: Any) -> str | None:
+        if isinstance(obj, dict):
+            for k_a, v_a in obj.items():
+                if str(k_a).lower() == "model" and isinstance(v_a, str):
+                    vl = v_a.strip().lower()
+                    if vl in banned_legacy or is_banned_fn(vl, registry):
+                        return v_a.strip()
+                hit = _walk_args_models(v_a)
+                if hit:
+                    return hit
+        elif isinstance(obj, list):
+            for it_a in obj:
+                hit = _walk_args_models(it_a)
+                if hit:
+                    return hit
+        return None
+
+    bad_arg_model = _walk_args_models(args.get("Args"))
+    if bad_arg_model:
+        return {
+            "decision": "deny",
+            "reason": f"Workflow Model Tiering Gate: Legacy model alias {bad_arg_model!r} is banned in 'run_workflow' Args.",
+        }
     return None

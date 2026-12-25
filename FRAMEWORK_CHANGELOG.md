@@ -2,6 +2,17 @@
 
 Public release summary covering Co-Architect deterministic governance, token routing, cross-IDE setup, and testing milestones.
 
+## v2.3.1
+
+Added declarative JSON policy extraction, Python 3.9 static typing and lint tooling, CaMeL pre-context quarantine, FTS5 JIT recall, code-orchestrated workflows, MCP tool schema pinning, and a modular audit package with an HTML cockpit:
+
+1. Added `pyproject.toml` (Python 3.9 target for `ruff` and `mypy`), `scripts/install_kernel_pth.py` (`coarchitect_kernel.pth` boundary helper), and declarative locked policies under `.agents/scripts/kernel/policy/` (`security_and_tools.json`, `jit_rules.json`, `mcp_tool_pins.json`).
+2. Split `kernel/constants.py` into `kernel/schemas.py` (`TypedDict` payloads), `kernel/patterns.py`, `kernel/model_slots.py`, and a slim policy-loading `kernel/constants.py` under 260 lines.
+3. Added CaMeL `overwriteResult` quarantine across `run_command`, exogenous lookups, MCP reads, and `invoke_subagent`, fixed `STORED_INJECTION_RE` tag boundaries and per-segment epistemic clear-flag checks, added `rootConversationId` and `parentConversationId` sticky taint inheritance, and tightened `conv_reads` pruning to LRU 32 with 24-hour non-sticky taint decay.
+4. Added `kernel/pre_invocation.py` (cross-platform Layer 1 mtime-debounced local hydration, Layer 2 Vault nudges, Layer 3 read-only FTS5 BM25 recall), browser `flash` silent rewrite to `slot_0_mechanical`, Kortex `get_source_content` `citation_format` stripping, `run_workflow` PreToolUse governance and PostToolUse logging, and the one-shot unverified code-edit `Stop` backstop across Antigravity and Claude transcripts.
+5. Added portable `run_workflow` orchestrators (`council_workflow.py` and `iterate_panel_workflow.py`) keeping persona prompts out of parent context windows.
+6. Split `audit_log.py` into `.agents/scripts/audit/` (`common`, `chain_and_adr`, `epistemic_and_tokens`, `fts_index`, `friction_miner`, `cockpit_html`, `mcp_pins`, `harness_audit`) with `index`/`search`, `friction`, `cockpit` (stdlib XSS-escaped HTML with semantic CSS variables), `clear-taint`, and `mcp-pins` SHA-256 schema verification.
+
 ## v2.3.0
 
 Updated default low- and mid-tier routing to Gemini Helium, tightened outbound and swarm security gates, hardened atomic manifest I/O, and added opt-in passive Stop voice auditing:

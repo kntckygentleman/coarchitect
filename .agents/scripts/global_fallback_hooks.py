@@ -90,6 +90,7 @@ def main() -> None:
         pre_handler=handle_pre_tool_use,
         post_handler=handle_post_tool_use,
         session_handler=handle_session_start,
+        pre_invocation_handler=lambda _p: {},
     )
 
 

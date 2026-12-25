@@ -26,16 +26,25 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/hooks.json",
     ".agents/rules/human-voice.md",
     ".agents/rules/state-hydration.md",
+    "pyproject.toml",
+    "scripts/install_kernel_pth.py",
     ".agents/scripts/core_hooks.py",
     ".agents/scripts/kernel/__init__.py",
+    ".agents/scripts/kernel/schemas.py",
+    ".agents/scripts/kernel/patterns.py",
+    ".agents/scripts/kernel/model_slots.py",
     ".agents/scripts/kernel/constants.py",
     ".agents/scripts/kernel/security_and_locks.py",
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/post_tool.py",
+    ".agents/scripts/kernel/pre_invocation.py",
     ".agents/scripts/kernel/session_and_stop.py",
     ".agents/scripts/kernel/cli.py",
+    ".agents/scripts/kernel/policy/security_and_tools.json",
+    ".agents/scripts/kernel/policy/jit_rules.json",
+    ".agents/scripts/kernel/policy/mcp_tool_pins.json",
     ".agents/scripts/provenance_gate.py",
     ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/wirehead/__init__.py",
@@ -46,13 +55,24 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/workspace_hooks.py",
     ".agents/scripts/global_fallback_hooks.py",
     ".agents/scripts/audit_log.py",
+    ".agents/scripts/audit/__init__.py",
+    ".agents/scripts/audit/common.py",
+    ".agents/scripts/audit/chain_and_adr.py",
+    ".agents/scripts/audit/epistemic_and_tokens.py",
+    ".agents/scripts/audit/fts_index.py",
+    ".agents/scripts/audit/friction_miner.py",
+    ".agents/scripts/audit/cockpit_html.py",
+    ".agents/scripts/audit/mcp_pins.py",
+    ".agents/scripts/audit/harness_audit.py",
     ".agents/skills/council/SKILL.md",
     ".agents/skills/council/references/personas.md",
+    ".agents/skills/council/scripts/council_workflow.py",
     ".agents/skills/iterate/SKILL.md",
     ".agents/skills/iterate/references/critic_panels.md",
     ".agents/skills/iterate/scripts/iterate_stage.py",
     ".agents/skills/iterate/scripts/iterate_stage_common.py",
     ".agents/skills/iterate/scripts/iterate_stage_apply.py",
+    ".agents/skills/iterate/scripts/iterate_panel_workflow.py",
     ".agents/skills/outbound-comms-gate/SKILL.md",
     ".agents/skills/outbound-comms-gate/scripts/outbound_comms_gate.py",
     "tests/test_fault_injection.py",
@@ -343,6 +363,13 @@ def render_hooks_json(host_info: dict[str, Any], target_workspace: Path, archite
                     "timeout": 5,
                 }
             ],
+            "PreInvocation": [
+                {
+                    "type": "command",
+                    "command": format_hook_command(py_invoker, hooks_script, "PreInvocation"),
+                    "timeout": 5,
+                }
+            ],
             "PreToolUse": [
                 {
                     "matcher": "*",
@@ -357,7 +384,7 @@ def render_hooks_json(host_info: dict[str, Any], target_workspace: Path, archite
             ],
             "PostToolUse": [
                 {
-                    "matcher": "edit_file|write_file|read_file|run_command|call_mcp_tool|invoke_subagent|swarm|search_web|read_url_content|search_marketplace",
+                    "matcher": "edit_file|write_file|read_file|run_command|call_mcp_tool|invoke_subagent|swarm|run_workflow|search_web|read_url_content|search_marketplace|mcp_gemini-api_gemini-api-docs_gemini_search_docs|mcp_gemini-api_gemini-api-docs_gemini_get_doc",
                     "hooks": [
                         {
                             "type": "command",

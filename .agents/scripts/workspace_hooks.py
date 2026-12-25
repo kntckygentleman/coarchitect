@@ -29,18 +29,13 @@ from core_hooks import (  # noqa: E402
     dispatch_hook_cli,
     evaluate_base_pre_tool_use,
     evaluate_operational_stop,
+    evaluate_pre_invocation_jit,
+    evaluate_unverified_code_edit_stop_backstop,
     handle_post_tool_use as _core_handle_post_tool_use,
     lint_markdown_slop,
     lint_security_payload,
     normalize_hook_payload,
     resolve_workspace_root,
-)
-from anti_wirehead import (  # noqa: E402
-    check_test_edit_ratchet,
-    is_production_code_path,
-    is_test_file_path,
-    lint_production_backdoors,
-    lint_test_source,
 )
 
 WORKSPACE_ROOT = resolve_workspace_root(__file__)
@@ -57,16 +52,25 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/hooks.json",
     ".agents/rules/human-voice.md",
     ".agents/rules/state-hydration.md",
+    "pyproject.toml",
+    "scripts/install_kernel_pth.py",
     ".agents/scripts/core_hooks.py",
     ".agents/scripts/kernel/__init__.py",
+    ".agents/scripts/kernel/schemas.py",
+    ".agents/scripts/kernel/patterns.py",
+    ".agents/scripts/kernel/model_slots.py",
     ".agents/scripts/kernel/constants.py",
     ".agents/scripts/kernel/security_and_locks.py",
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/post_tool.py",
+    ".agents/scripts/kernel/pre_invocation.py",
     ".agents/scripts/kernel/session_and_stop.py",
     ".agents/scripts/kernel/cli.py",
+    ".agents/scripts/kernel/policy/security_and_tools.json",
+    ".agents/scripts/kernel/policy/jit_rules.json",
+    ".agents/scripts/kernel/policy/mcp_tool_pins.json",
     ".agents/scripts/provenance_gate.py",
     ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/wirehead/__init__.py",
@@ -77,13 +81,24 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/workspace_hooks.py",
     ".agents/scripts/global_fallback_hooks.py",
     ".agents/scripts/audit_log.py",
+    ".agents/scripts/audit/__init__.py",
+    ".agents/scripts/audit/common.py",
+    ".agents/scripts/audit/chain_and_adr.py",
+    ".agents/scripts/audit/epistemic_and_tokens.py",
+    ".agents/scripts/audit/fts_index.py",
+    ".agents/scripts/audit/friction_miner.py",
+    ".agents/scripts/audit/cockpit_html.py",
+    ".agents/scripts/audit/mcp_pins.py",
+    ".agents/scripts/audit/harness_audit.py",
     ".agents/skills/council/SKILL.md",
     ".agents/skills/council/references/personas.md",
+    ".agents/skills/council/scripts/council_workflow.py",
     ".agents/skills/iterate/SKILL.md",
     ".agents/skills/iterate/references/critic_panels.md",
     ".agents/skills/iterate/scripts/iterate_stage.py",
     ".agents/skills/iterate/scripts/iterate_stage_common.py",
     ".agents/skills/iterate/scripts/iterate_stage_apply.py",
+    ".agents/skills/iterate/scripts/iterate_panel_workflow.py",
     ".agents/skills/outbound-comms-gate/SKILL.md",
     ".agents/skills/outbound-comms-gate/scripts/outbound_comms_gate.py",
     "tests/test_fault_injection.py",
@@ -256,7 +271,14 @@ def handle_session_start(_payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
+    return evaluate_pre_invocation_jit(payload, workspace_root=WORKSPACE_ROOT)
+
+
 def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
+    backstop = evaluate_unverified_code_edit_stop_backstop(payload, workspace_root=WORKSPACE_ROOT)
+    if str(backstop.get("decision") or "stop").strip().lower() != "stop":
+        return backstop
     cfg = load_workspace_config(WORKSPACE_ROOT)
     stop_mode = str(cfg.get("stop_voice_mode") or "").strip().lower()
     if stop_mode and stop_mode not in ("active", "passive"):
@@ -317,6 +339,13 @@ def check_files(
 
     violations: list[str] = []
     ws_real = os.path.realpath(ws_root)
+    from anti_wirehead import (
+        check_test_edit_ratchet,
+        is_production_code_path,
+        is_test_file_path as is_test_file_path_fn,
+        lint_production_backdoors,
+        lint_test_source,
+    )
     for raw_p in candidates:
         p = Path(raw_p)
         if not p.is_absolute():
@@ -359,7 +388,7 @@ def check_files(
         if sec_err:
             violations.append(f"{rel_posix}: {sec_err}")
 
-        if is_test_file_path(rel_posix):
+        if is_test_file_path_fn(rel_posix):
             for aw_it in lint_test_source(rel_posix, text):
                 violations.append(f"{rel_posix}:{aw_it['line']}: {aw_it['rule']}: {aw_it['message']}")
             if staged and not debug_override:
@@ -375,6 +404,20 @@ def check_files(
         elif is_production_code_path(rel_posix):
             for bd_it in lint_production_backdoors(rel_posix, text):
                 violations.append(f"{rel_posix}:{bd_it['line']}: {bd_it['rule']}: {bd_it['message']}")
+
+        if rel_posix.endswith(".py"):
+            ruff_bin = os.path.join(ws_root, ".venv", "bin", "ruff")
+            if os.path.isfile(ruff_bin) and os.access(ruff_bin, os.X_OK):
+                r_res = subprocess.run(
+                    [ruff_bin, "check", "--no-cache", "--quiet", "--stdin-filename", rel_posix, "-"],
+                    input=raw_bytes,
+                    cwd=ws_root if os.path.isdir(ws_root) else None,
+                    capture_output=True,
+                    check=False,
+                )
+                if r_res.returncode != 0:
+                    first_ln = (r_res.stdout or r_res.stderr).decode("utf-8", errors="replace").strip().splitlines()
+                    violations.append(f"{rel_posix}: ruff: {first_ln[0] if first_ln else 'check failed'}")
 
         if rel_posix.lower().endswith(".md"):
             if os.path.basename(rel_posix) != "human-voice.md":
@@ -408,6 +451,7 @@ def main() -> None:
         pre_handler=handle_pre_tool_use,
         post_handler=handle_post_tool_use,
         session_handler=handle_session_start,
+        pre_invocation_handler=handle_pre_invocation,
         stop_handler=handle_stop,
         tz_name=cfg.get("timezone"),
     )

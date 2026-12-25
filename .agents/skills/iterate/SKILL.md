@@ -19,3 +19,7 @@ When refining sensitive code, docs, or operational rules, editing live files dur
 4. For Round 2 and later diffs, run `[ROUND_2_DIFF]` verification (`Model: "inherit"` or `slot_0_mechanical` swarm workers) over exact staged diffs rather than re-reading unchanged shards.
 5. Record each round via `python3 .agents/skills/iterate/scripts/iterate_stage.py snapshot-round --stage-dir "<artifact_dir>/scratch/iterate_stage" --converged-seats <C> --panel-size <P> --hard-defects <D> --summary "..."`. If consensus holds cleanly or delta is zero with zero hard defects, halt early as converged.
 6. Apply reviewed staged edits back to the live repository only after explicit operator confirmation (`python3 .agents/skills/iterate/scripts/iterate_stage.py apply --stage-dir "<artifact_dir>/scratch/iterate_stage" --target origin`).
+
+## Code-Orchestrated Panels (`run_workflow`)
+
+To keep critic system prompts out of parent context and return structured quorum JSON directly for `snapshot-round`, invoke `scripts/iterate_panel_workflow.py` inside `run_workflow`. Pass `Args={"workspace": "core-hub", "round_num": 1, "bundle_paths": ["..."], "case_brief": "<anonymized brief>", "full_council": true}` (supports `core-hub`, `quant`, `bio`, `studio`, `tabletop`, and `growth`).

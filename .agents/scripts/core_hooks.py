@@ -20,7 +20,7 @@ from kernel.audit_chain import (  # noqa: E402, F401
     _atomic_stamp_state_cache_date, _load_epistemic_manifest, _pop_pre_hash,
     _quarantine_corrupt_tail, _read_and_heal_tail_hash, _read_tail_hash_from_file,
     _record_pre_hash, append_locked_audit_entry, compute_entry_hash,
-    prune_staged_replies, resolve_manifest_path, update_epistemic_manifest_atomic,
+    prune_inactive_conv_reads, prune_staged_replies, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
 from kernel.cli import dispatch_hook_cli  # noqa: E402, F401
 from kernel.constants import (  # noqa: E402, F401
@@ -30,10 +30,10 @@ from kernel.constants import (  # noqa: E402, F401
     CALENDAR_ARG_RE, COMPOUND_SHELL_OP_RE, CONTRAST_FRAME_RE, DANGLING_REPLY_TTL_SECONDS,
     DEFAULT_KORTEX_ACCOUNT, DENSITY_DIDACTIC_PROCEDURAL_RE, DENSITY_PARTICIPIAL_TAIL_RE,
     DENSITY_PUFFERY_COPULA_RE, DENSITY_SOFT_BUZZWORD_RE, ECOSYSTEM_REGISTRY_UUIDS, ECOSYSTEM_ROOT,
-    EMAIL_REDACT_RE, EPISTEMIC_CLEAR_CMD_RE, EXFIL_AND_SLOPSQUAT_CMD_RE, EXOGENOUS_LOOKUP_TOOLS,
+    EMAIL_REDACT_RE, EPISTEMIC_CLEAR_CMD_RE, EPISTEMIC_CLEAR_FLAG_RE, EXFIL_AND_SLOPSQUAT_CMD_RE, EXOGENOUS_LOOKUP_TOOLS,
     FENCE_BLOCK_RE, GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GENESIS_HASH, GMAIL_MUTATE_RE,
     GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE, HIDDEN_UNICODE_RE, HOST_CONFIG_LOCKED_REL_PATHS,
-    ISO_DATETIME_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS, KORTEX_OCC_TOOLS,
+    INBOUND_INJECTION_UNICODE_RE, ISO_DATETIME_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS, KORTEX_OCC_TOOLS,
     KORTEX_UUID_LABELS, LOCAL_TZ_NAME, MAX_AUDIT_LOG_BYTES, MAX_BAK_SEGMENTS, MAX_EXTERNAL_LOOKUPS,
     MAX_SECURITY_INCIDENTS, MD_FENCE_BLOCK_RE, MD_INLINE_CODE_RE, MECHANICAL_CHECK_ROLE_RE,
     MECHANICAL_CHECK_TAG_RE, OPERATOR_INHERIT_AUTH_RE, PHONE_REDACT_RE, PSEUDO_WEIGHT_RE,
@@ -48,8 +48,8 @@ from kernel.constants import (  # noqa: E402, F401
     USER_TYPOLOGY_TOPIC_RE, USER_VOICE_META_RE, UUID_EXTRACT_RE, VALID_SEAT_IDENTITY_RE,
     VALID_SUBAGENT_MODELS, VAULT_SOURCE_SPECS, WORKER_SUBAGENT_TYPES, WORKSPACE_ROOT,
     _DEFAULT_MODEL_REGISTRY, _GMAIL_CMD_HEAD, _META_BLOCK_RE, _USER_TAG_RE, _all_allowed_models,
-    _classify_model_slot, _extract_gate_id, _is_banned_model, _load_model_registry,
-    _path_is_within, _resolve_ecosystem_root, _resolve_slot_model, exclusive_file_lock,
+    _classify_model_slot, _extract_gate_id, _format_subagent_model_label, _is_banned_model, _load_model_registry,
+    _load_policy_json, _path_is_within, _resolve_ecosystem_root, _resolve_slot_model, exclusive_file_lock,
     now_local, resolve_local_tz, resolve_workspace_root,
 )
 from kernel.pre_tool import evaluate_base_pre_tool_use  # noqa: E402, F401
@@ -61,7 +61,7 @@ from kernel.security_and_locks import (  # noqa: E402, F401
     _redact_command, _resolve_rel_for_anti_wirehead, _shell_targets_locked_path,
     _strip_markdown_code, _user_input_authorizes_command, _user_input_confirms_single_staged_sms,
     apply_kortex_defaults, bold_colon_bullet_violation, file_sha256_and_size, git_head_short,
-    lint_markdown_slop, lint_security_payload, normalize_hook_payload, normalize_kortex_bulk_ops,
+    lint_inbound_response_payload, lint_markdown_slop, lint_security_payload, normalize_hook_payload, normalize_kortex_bulk_ops,
     simulate_edit_file,
 )
 
@@ -94,6 +94,8 @@ check_spoken_backtick_density = _lazy_fn("kernel.session_and_stop", "check_spoke
 check_voice_anchor_parrot = _lazy_fn("kernel.session_and_stop", "check_voice_anchor_parrot")
 record_passive_voice_audit = _lazy_fn("kernel.session_and_stop", "record_passive_voice_audit")
 evaluate_operational_stop = _lazy_fn("kernel.session_and_stop", "evaluate_operational_stop")
+evaluate_unverified_code_edit_stop_backstop = _lazy_fn("kernel.session_and_stop", "evaluate_unverified_code_edit_stop_backstop")
+evaluate_pre_invocation_jit = _lazy_fn("kernel.pre_invocation", "evaluate_pre_invocation_jit")
 
 check_test_edit_ratchet = _lazy_fn("anti_wirehead", "check_test_edit_ratchet")
 is_production_code_path = _lazy_fn("anti_wirehead", "is_production_code_path")
@@ -102,7 +104,7 @@ lint_production_backdoors = _lazy_fn("anti_wirehead", "lint_production_backdoors
 lint_test_source = _lazy_fn("anti_wirehead", "lint_test_source")
 shell_mutates_or_deletes_test_files = _lazy_fn("anti_wirehead", "shell_mutates_or_deletes_test_files")
 
-_LAZY_SUBMODULES = ("kernel.post_tool", "kernel.session_and_stop", "anti_wirehead")
+_LAZY_SUBMODULES = ("kernel.post_tool", "kernel.session_and_stop", "kernel.pre_invocation", "anti_wirehead")
 
 
 def __getattr__(name: str) -> Any:

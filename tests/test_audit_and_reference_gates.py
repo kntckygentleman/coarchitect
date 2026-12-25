@@ -16,7 +16,6 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 from _fixtures import (  # noqa: E402
-    REPO_ROOT,
     base_locked,
     copy_minimal_workspace,
     core_hooks,
@@ -181,7 +180,11 @@ class AuditAndReferenceGateTests(unittest.TestCase):
 
     def test_06_modular_kernel_wirehead_packages_and_module_size_ceiling(self) -> None:
         import anti_wirehead  # noqa: E402
-        from kernel import audit_chain, cli, constants, outbound_gate, post_tool, pre_tool, security_and_locks, session_and_stop  # noqa: E402
+        from kernel import (  # noqa: E402
+            audit_chain, cli, constants, model_slots, outbound_gate, patterns,
+            post_tool, pre_invocation, pre_tool, schemas, security_and_locks, session_and_stop,
+        )
+        from audit import cockpit_html, friction_miner, fts_index, harness_audit, mcp_pins  # noqa: E402
         from wirehead import js_lint, mutation_runner, static_lint  # noqa: E402
 
         self.assertIs(core_hooks.evaluate_base_pre_tool_use, pre_tool.evaluate_base_pre_tool_use)
@@ -189,6 +192,15 @@ class AuditAndReferenceGateTests(unittest.TestCase):
         self.assertIs(core_hooks.dispatch_hook_cli, cli.dispatch_hook_cli)
         self.assertIs(core_hooks.simulate_edit_file, security_and_locks.simulate_edit_file)
         self.assertIs(core_hooks.GENESIS_HASH, constants.GENESIS_HASH)
+        self.assertTrue(hasattr(schemas, "PreToolDecision"))
+        self.assertTrue(hasattr(patterns, "INBOUND_INJECTION_UNICODE_RE"))
+        self.assertTrue(callable(model_slots._format_subagent_model_label))
+        self.assertTrue(callable(pre_invocation.evaluate_pre_invocation_jit))
+        self.assertTrue(callable(fts_index.build_or_update_fts_index))
+        self.assertTrue(callable(friction_miner.collect_friction_report))
+        self.assertTrue(callable(cockpit_html.render_cockpit_html))
+        self.assertTrue(callable(mcp_pins.verify_mcp_tool_pins))
+        self.assertTrue(callable(harness_audit.cmd_harness_audit))
         self.assertTrue(callable(outbound_gate.evaluate_outbound_comms_pre_tool_gate))
         self.assertTrue(callable(post_tool.handle_post_tool_use))
         self.assertTrue(callable(session_and_stop.evaluate_operational_stop))

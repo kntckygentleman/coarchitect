@@ -11,159 +11,29 @@ from typing import Any
 from urllib.parse import urlparse
 
 from .constants import (
-    ACCOUNTLESS_KORTEX_TOOLS, AI_DISCLAIMER_HARD_RE, APPROVAL_ID_RE, APPROVAL_ID_TOKEN_PAT, BANNED_SLOP_TERMS_RE,
-    BENIGN_REDIRECT_RE, BOLD_COLON_BULLET_RE, BULLET_LINE_RE, CONTRAST_FRAME_RE,
-    DANGLING_REPLY_TTL_SECONDS, DEFAULT_KORTEX_ACCOUNT, DENSITY_DIDACTIC_PROCEDURAL_RE,
-    DENSITY_PARTICIPIAL_TAIL_RE, DENSITY_PUFFERY_COPULA_RE, DENSITY_SOFT_BUZZWORD_RE,
-    EMAIL_REDACT_RE, FENCE_BLOCK_RE, GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GMAIL_MUTATE_RE,
-    HIDDEN_UNICODE_RE, MD_FENCE_BLOCK_RE, MD_INLINE_CODE_RE, PHONE_REDACT_RE, PSEUDO_WEIGHT_RE,
-    QUICK_ADD_REDACT_RE, ROBUST_TECH_EXEMPT_RE, SECRET_FLAG_REDACT_RE, SELF_OBSERVER_ANCHORED_RE,
-    SMS_AFFIRMATIVE_CONFIRM_RE, SMS_NEGATIVE_CONFIRM_RE, STORED_INJECTION_RE, TIER2_SLOP_MIN_HITS,
-    TIER_1_SPEC_DOMAINS, TIER_2_PRACTITIONER_DOMAINS, WORKER_SUBAGENT_TYPES, _GMAIL_CMD_HEAD,
-    _path_is_within, exclusive_file_lock,
+    ACCOUNTLESS_KORTEX_TOOLS, APPROVAL_ID_TOKEN_PAT, BENIGN_REDIRECT_RE,
+    DANGLING_REPLY_TTL_SECONDS, DEFAULT_KORTEX_ACCOUNT, EMAIL_REDACT_RE,
+    GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GMAIL_MUTATE_RE, HIDDEN_UNICODE_RE,
+    INBOUND_INJECTION_UNICODE_RE, PHONE_REDACT_RE, QUICK_ADD_REDACT_RE,
+    SECRET_FLAG_REDACT_RE, SELF_OBSERVER_ANCHORED_RE, SMS_AFFIRMATIVE_CONFIRM_RE,
+    SMS_NEGATIVE_CONFIRM_RE, STORED_INJECTION_RE, TIER_1_SPEC_DOMAINS,
+    TIER_2_PRACTITIONER_DOMAINS, WORKER_SUBAGENT_TYPES, _GMAIL_CMD_HEAD,
+    _path_is_within,
 )
-
-
-_ALPHA_WORD4_RE = re.compile(r"[A-Za-z]{4,}")
-_LEXICAL_SUFFIXES = ("ically", "istic", "ation", "ment", "ness", "atic", "ing", "ies", "ied", "ly", "ed", "es", "ic", "s", "e", "y")
-_TIER1_ANCHOR_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("delv",), ("synerg",), ("multifacet",), ("overarch",), ("leverag",), ("testament",), ("tapestr",),
-    ("hygien",), ("unpack",), ("doubl", "click"), ("needl",), ("connectiv", "tissu"), ("north", "star"),
+from .patterns import (  # noqa: F401
+    _ALPHA_WORD4_RE,
+    _LEXICAL_SUFFIXES,
+    _TIER1_ANCHOR_GROUPS,
+    _build_exempt_stems,
+    _collect_tier2_slop_hits,
+    _count_markdown_slop_hits,
+    _is_soft_buzzword_exempt,
+    _is_tier1_match_exempt,
+    _normalize_lexical_stem,
+    _strip_markdown_code,
+    bold_colon_bullet_violation,
+    lint_markdown_slop,
 )
-
-
-def _normalize_lexical_stem(word: str) -> str:
-    """Strip common English inflectional/derivational suffixes for user-echo matching."""
-    w = word.lower()
-    for suf in _LEXICAL_SUFFIXES:
-        if w.endswith(suf) and (len(w) - len(suf)) >= 4:
-            if suf == "s" and w.endswith(("ss", "us")):
-                continue
-            if suf == "ment" and w == "testament":
-                continue
-            return w[: -len(suf)]
-    return w
-
-
-def _build_exempt_stems(exempt_tokens: set[str] | frozenset[str] | None) -> frozenset[str]:
-    if not exempt_tokens:
-        return frozenset()
-    return frozenset(_normalize_lexical_stem(tok) for tok in exempt_tokens if len(tok) >= 4)
-
-
-def _is_tier1_match_exempt(match_text: str, exempt_stems: frozenset[str]) -> bool:
-    if not exempt_stems:
-        return False
-    match_stems = {_normalize_lexical_stem(w) for w in _ALPHA_WORD4_RE.findall(match_text)}
-    for group in _TIER1_ANCHOR_GROUPS:
-        if all(stem in match_stems for stem in group):
-            return all(stem in exempt_stems for stem in group)
-    return False
-
-
-def _is_soft_buzzword_exempt(match_text: str, exempt_stems: frozenset[str]) -> bool:
-    if not exempt_stems:
-        return False
-    words = _ALPHA_WORD4_RE.findall(match_text)
-    return bool(words) and all(_normalize_lexical_stem(w) in exempt_stems for w in words)
-
-
-def _strip_markdown_code(text: str) -> str:
-    """Strip fenced code blocks and inline code spans before scanning Markdown prose."""
-    cleaned = MD_FENCE_BLOCK_RE.sub(" ", text or "")
-    return MD_INLINE_CODE_RE.sub(" ", cleaned)
-
-
-def _collect_tier2_slop_hits(
-    prose: str, exempt_stems: frozenset[str] = frozenset()
-) -> list[str]:
-    hits: list[str] = []
-    for rx in (DENSITY_PARTICIPIAL_TAIL_RE, DENSITY_PUFFERY_COPULA_RE, DENSITY_DIDACTIC_PROCEDURAL_RE):
-        hits.extend(m.group(0).strip() for m in rx.finditer(prose))
-    soft_prose = ROBUST_TECH_EXEMPT_RE.sub(" ", prose)
-    for m in DENSITY_SOFT_BUZZWORD_RE.finditer(soft_prose):
-        hit = m.group(0).strip()
-        if not _is_soft_buzzword_exempt(hit, exempt_stems):
-            hits.append(hit)
-    return hits
-
-
-def lint_markdown_slop(
-    target_path: str,
-    text: str,
-    *,
-    exempt_tokens: set[str] | frozenset[str] | None = None,
-) -> str | None:
-    norm_target = target_path.replace("\\", "/")
-    if not norm_target.lower().endswith(".md") or os.path.basename(norm_target) == "human-voice.md" or norm_target.endswith("/rules/AGENTS.md"):
-        return None
-    prose = _strip_markdown_code(text)
-    if "\u2014" in prose or "\u2013" in prose:
-        return (
-            "Anti-Slop Gate (human-voice.md): Em dash or en dash detected. "
-            "Use commas, periods, colons, or parentheses instead."
-        )
-    if PSEUDO_WEIGHT_RE.search(prose):
-        return (
-            "Anti-Slop Gate (human-voice.md): Unparsed '[WEIGHT: ...]' tag detected. "
-            "Enforce invariants in Python hooks or state plain imperative rules."
-        )
-    if CONTRAST_FRAME_RE.search(prose):
-        return (
-            "Anti-Slop Gate (human-voice.md): Negative-positive contrast frame detected. "
-            "Skip the negation and state what the thing actually is."
-        )
-    if AI_DISCLAIMER_HARD_RE.search(prose):
-        return (
-            "Anti-Slop Gate (human-voice.md): AI self-identification or knowledge-cutoff disclaimer detected. "
-            "State facts or limits directly."
-        )
-    exempt_stems = _build_exempt_stems(exempt_tokens)
-    for match in BANNED_SLOP_TERMS_RE.finditer(prose):
-        if not _is_tier1_match_exempt(match.group(0), exempt_stems):
-            return (
-                f"Anti-Slop Gate (human-voice.md): Banned AI filler/metaphor term "
-                f"'{match.group(0)}' detected. Use plain, literal language."
-            )
-    tier2_hits = _collect_tier2_slop_hits(prose, exempt_stems=exempt_stems)
-    if len(tier2_hits) >= TIER2_SLOP_MIN_HITS:
-        preview = ", ".join(repr(h) for h in tier2_hits[:5])
-        return (
-            f"Anti-Slop Gate (human-voice.md): High density of Wikipedia AI-style phrases "
-            f"or soft buzzwords ({len(tier2_hits)} hits: {preview}). Rewrite directly in plain prose."
-        )
-    return None
-
-
-def _count_markdown_slop_hits(text: str) -> int:
-    prose = _strip_markdown_code(text)
-    tier2_hits = _collect_tier2_slop_hits(prose)
-    tier2_penalty = len(tier2_hits) if len(tier2_hits) >= TIER2_SLOP_MIN_HITS else 0
-    return (
-        prose.count("\u2014") + prose.count("\u2013")
-        + len(PSEUDO_WEIGHT_RE.findall(prose)) + len(CONTRAST_FRAME_RE.findall(prose))
-        + len(AI_DISCLAIMER_HARD_RE.findall(prose)) + len(BANNED_SLOP_TERMS_RE.findall(prose))
-        + tier2_penalty
-    )
-
-
-def bold_colon_bullet_violation(text: str, max_ratio: float = 0.25) -> str | None:
-    """Reject Markdown documents where more than 25% of bullet lines begin with `- **Label:**`."""
-    stripped = FENCE_BLOCK_RE.sub("", text or "")
-    bullets = 0
-    bold_colon = 0
-    for line in stripped.splitlines():
-        if BULLET_LINE_RE.match(line):
-            bullets += 1
-            if BOLD_COLON_BULLET_RE.match(line):
-                bold_colon += 1
-    if bullets > 0 and (bold_colon / bullets) > max_ratio:
-        pct = round(100.0 * bold_colon / bullets, 1)
-        return (
-            f"Anti-Slop Bullet Gate: Bold-colon bullet ratio {bold_colon}/{bullets} ({pct}%) exceeds "
-            f"{int(max_ratio * 100)}% cap; convert lists to paragraphs, tables, or plain sentences."
-        )
-    return None
 
 
 def lint_security_payload(
@@ -184,6 +54,27 @@ def lint_security_payload(
                 f"Security Gate (Stored Prompt Injection): Payload for '{target_label}' contains "
                 f"system-rule override tags or prompt-injection directives ('{inj_m.group(0)}'). "
                 "Blocked from entering persistent state."
+            )
+    return None
+
+
+def lint_inbound_response_payload(
+    source_label: str, text: str, *, check_stored_injection: bool = True
+) -> str | None:
+    """Scan inbound tool responses for bidi/tag/ZWSP-run attacks and stored prompt injections."""
+    if not text:
+        return None
+    if INBOUND_INJECTION_UNICODE_RE.search(text):
+        return (
+            f"Security Gate (Invisible Unicode / Bidi Injection): Inbound payload from '{source_label}' "
+            "contains hidden bidirectional override, Unicode Tag, or zero-width run characters."
+        )
+    if check_stored_injection:
+        inj_m = STORED_INJECTION_RE.search(text)
+        if inj_m:
+            return (
+                f"Security Gate (Stored Prompt Injection): Inbound payload from '{source_label}' "
+                f"contains system-rule override tags or prompt-injection directives ('{inj_m.group(0)}')."
             )
     return None
 
@@ -486,6 +377,9 @@ def apply_kortex_defaults(
     if kortex_tool == "ask_question" and new_args.get("citation_format") not in ("none", "inline"):
         new_args["citation_format"] = "none"
         modified = True
+    elif kortex_tool == "get_source_content" and "citation_format" in new_args:
+        new_args.pop("citation_format", None)
+        modified = True
     return new_args, modified
 
 
@@ -581,7 +475,8 @@ def normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
             },
         }
     elif raw_tool == "MultiEdit":
-        edits = ti.get("edits") if isinstance(ti.get("edits"), list) else []
+        raw_edits = ti.get("edits")
+        edits: list[Any] = raw_edits if isinstance(raw_edits, list) else []
         norm_edits: list[dict[str, str]] = []
         for item in edits:
             if isinstance(item, dict):

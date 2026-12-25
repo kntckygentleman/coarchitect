@@ -21,7 +21,7 @@ Co-Architect enforces operational boundaries in local Python code before an assi
 
 1. Layer 1 (Python Hook Kernel, `<35 ms`): Isolates `.env`, `.mcp.json`, and SSH keys, firewalls shell commands, enforces `OCC` read locks, quarantines tainted turns, blocks weak or eroded test edits, and filters prose slop inside `.agents/scripts/core_hooks.py` and `.agents/scripts/kernel/`.
 2. Layer 2 (Token Economics): Condenses raw logs and messages in disposable `slot_0_mechanical` workers (defaulting to `gemini-helium-low` with Hydrogen and Haiku fallbacks) before escalating coding (`slot_1_workhorse`, `slot_2_engineer`) or high-risk audits (`slot_3_architect`).
-3. Layer 3 (Cross-IDE Portability & Storage): Shares one hook engine across Antigravity (with opt-in passive `VOICE_LINT` auditing for streaming UIs), Claude Code (`exit 2`), Cursor, Codex, and local Git `pre-commit` hooks, paired with selectable `local`, `obsidian`, `notion`, `gdrive`, `sql`, `notebooklm`, or `custom` canonical storage.
+3. Layer 3 (Cross-IDE Portability & Storage): Shares one hook engine across Antigravity (with `PreInvocation` JIT hydration, opt-in passive `VOICE_LINT` auditing, and one-shot unverified code-edit `Stop` checks), Claude Code (`exit 2`), Cursor, Codex, and local Git `pre-commit` hooks, paired with selectable `local`, `obsidian`, `notion`, `gdrive`, `sql`, `notebooklm`, or `custom` canonical storage.
 4. Layer 4 (Anti-Sycophancy Calibration): Keeps optional persona calibration (`--calibrate`) and seven blind `/council` review lenses cleanly subordinate to Layers 1 through 3.
 
 ## Five-Minute Quickstart
@@ -56,7 +56,20 @@ python3 -m unittest discover -s .agents/skills/iterate/tests -v
 python3 .agents/scripts/audit_log.py harness-audit --check
 python3 .agents/scripts/audit_log.py anti-wirehead --check
 python3 .agents/scripts/audit_log.py anti-wirehead --mutate --check
+python3 .agents/scripts/audit_log.py mcp-pins --check
+python3 .agents/scripts/audit_log.py index
+python3 .agents/scripts/audit_log.py friction --days 7
+python3 .agents/scripts/audit_log.py cockpit --format html --out scratch/cockpit.html
 python3 .agents/scripts/audit_log.py verify
+```
+
+Note on defaults and recovery: `kernel/policy/mcp_tool_pins.json` ships with an empty `servers` map so `mcp-pins --check` skips until you run `mcp-pins --refresh` under debug mode. Run `audit_log.py index` to build or refresh the local SQLite FTS5 recall index. Use `audit_log.py clear-taint --before-days 7` to prune stale non-injection taints; immediate clearance requires operator-prompted `audit_log.py epistemic --clear-taint`.
+
+Optional dev static checks (requires `ruff` and `mypy` in `.venv`, zero runtime dependencies):
+
+```bash
+.venv/bin/ruff check .agents/scripts engine scripts tests bootstrap.py
+.venv/bin/mypy .agents/scripts/core_hooks.py .agents/scripts/kernel .agents/scripts/audit engine scripts/install_kernel_pth.py bootstrap.py
 ```
 
 Every Python module in the repository stays at or below 800 lines, enforced automatically by `audit_log.py harness-audit --check`. Read architecture and IDE wiring details in [docs/ARCHITECTURE_AND_ECONOMICS.md](docs/ARCHITECTURE_AND_ECONOMICS.md), [docs/PORTABILITY_AND_SSOT.md](docs/PORTABILITY_AND_SSOT.md), and [FRAMEWORK_CHANGELOG.md](FRAMEWORK_CHANGELOG.md). Licensed under MIT (`LICENSE`).

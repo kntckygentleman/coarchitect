@@ -1,0 +1,28 @@
+{
+  "local_hydration_rules": [
+    [
+      "state/routing_matrix.md",
+      "\\b(?:routing_matrix|model\\s+(?:tiering|routing|slots?|registry)|slot_[0-3](?:_[a-z]+)?|slot_qc(?:_[a-z]+)?|gemini\\s+(?:4\\s+)?(?:helium|neon|carbon|hydrogen)|claude\\s+(?:sonnet|opus)\\s+5\\.5|source\\s+authority)\\b"
+    ],
+    [
+      "state/operator_profile.md",
+      "\\b(?:operator_profile|workspace\\s+topology|ssot\\s+backend|host\\s+runtime|lock\\s+backend)\\b"
+    ],
+    [
+      "state/archive_decisions.md",
+      "\\b(?:archive_decisions|prior\\s+adr|decision\\s+history|adr-\\d{4})\\b"
+    ],
+    [
+      "ssot/00_STATE_PROJECT_CANON.md",
+      "\\b(?:project\\s+canon|00_state_project_canon|canonical\\s+spec|long[- ]term\\s+specs?)\\b"
+    ]
+  ],
+  "vault_nudge_rules": {},
+  "fts_recall": {
+    "enabled": true,
+    "trigger_pattern": "\\b(?:harness|hooks?|kernel|pre_tool|post_tool|pre_invocation|stop\\s+hook|camel|taint|wirehead|epistemic|ssot|occ|drift|run_workflow|swarm|subagents?|slot_[0-3]|tiering|fts5|adr-\\d+|archive_decisions|iterate_stage|coarchitect|mcp\\s+pins?)\\b",
+    "max_chars": 700,
+    "bm25_threshold": -3.5,
+    "max_results": 2
+  }
+}

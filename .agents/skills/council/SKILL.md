@@ -19,3 +19,7 @@ Before committing high-stakes changes, this skill sends an anonymized problem br
 4. Have every seat lead with its single highest-severity finding in the first two sentences and stop when it runs out of real defects.
 5. Aggregate dissent cleanly. Apply `0.5x` weight to the Devil's Advocate seat on open strategy calls and `1.0x` equal adversarial weight on code, security, financial risk, or clinical evidence reviews.
 6. Terminate or ignore finished subagent outputs once the synthesis lands; use `slot_0_mechanical` workers if condensing large diffs before review.
+
+## Code-Orchestrated Dispatch (`run_workflow`)
+
+For single-shot blind panels where follow-up cross-examination is not needed, run `scripts/council_workflow.py` inside `run_workflow` so all seven persona prompts stay out of the parent context window. Pass `Args={"seats": "all", "case_brief": "<anonymized brief>", "code_or_security": false}` (supports `"all"`, `"rational"`, `"human"`, or explicit seat lists).

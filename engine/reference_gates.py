@@ -126,9 +126,8 @@ def audit_html_seo_payload(
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON-LD block: {exc.msg}")
             continue
-        items = obj.get("@graph") if isinstance(obj, dict) and isinstance(obj.get("@graph"), list) else (
-            obj if isinstance(obj, list) else [obj]
-        )
+        graph_list = obj.get("@graph") if isinstance(obj, dict) else None
+        items: list[Any] = graph_list if isinstance(graph_list, list) else (obj if isinstance(obj, list) else [obj])
         for item in items:
             if not isinstance(item, dict):
                 continue
