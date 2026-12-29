@@ -35,6 +35,7 @@ SKIP_DIRS = frozenset(
         "scratch",
         ".iterate_stage",
         "iterate_stage",
+        ".coarchitect_backup",
     }
 )
 

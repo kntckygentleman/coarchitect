@@ -15,6 +15,7 @@ from .audit_chain import (
     _sync_child_taint_if_changed,
     resolve_manifest_path,
 )
+from .mail_connector_gate import evaluate_mail_connector_pre_tool_gate
 from .outbound_gate import (
     check_audit_log_shell_locks,
     check_run_workflow_pre_tool_gate,
@@ -496,24 +497,15 @@ def _evaluate_base_pre_tool_use_core(
                 ),
             }
 
-    if tool_name == "call_mcp_tool" and str(args.get("ServerName") or "").lower() in ("messaging", "slack"):
-        msg_tool = str(args.get("ToolName") or "").strip()
-        if msg_tool in (
-            "send_message",
-            "edit_message",
-            "delete_message",
-            "react",
-            "start_chat",
-            "archive_chat",
-            "upload_file",
-        ):
-            return {
-                "decision": "deny",
-                "reason": (
-                    f"Outbound Messaging Gate: Direct mutating MCP '{msg_tool}' calls are blocked. "
-                    "Stage outbound replies via 'outbound_comms_gate.py stage-reply' and wait for confirmation."
-                ),
-            }
+    mail_deny = evaluate_mail_connector_pre_tool_gate(
+        tool_name,
+        args,
+        taint_loader=lambda: _resolve_active_taint(
+            load_manifest_fn(manifest_path), conv_id, payload, user_input_sha
+        )[0],
+    )
+    if mail_deny is not None:
+        return mail_deny
 
     if tool_name == "call_mcp_tool" and args.get("ServerName") == "kortex":
         kortex_tool = str(args.get("ToolName") or "")

@@ -23,6 +23,7 @@ from .constants import (
     UNTRUSTED_INBOX_ID,
     now_local,
 )
+from .mail_connector_gate import is_inbound_mail_connector_read
 from .outbound_gate import _scan_shell_text, parse_outbound_comms_shell
 from .security_and_locks import (
     _classify_command,
@@ -568,7 +569,6 @@ def handle_post_tool_use(
         target = f"{server}.{mcp_tool}"
         summary = f"mcp:{server}.{mcp_tool}"
         srv_low = server.lower()
-        tool_low = mcp_tool.lower()
         sec_inc = _inspect_response_for_injection(ts_iso, conv_id, target, resp_probe) if resp_probe else None
         if sec_inc:
             active_sec_inc = sec_inc
@@ -589,17 +589,39 @@ def handle_post_tool_use(
                 user_input_sha256=user_input_sha if sec_inc else None,
                 security_incident=sec_inc,
             )
-        elif sec_inc or (
-            not error_str
-            and srv_low in ("gmail", "slack", "outlook", "messaging", "email")
-            and any(tok in tool_low for tok in ("get_", "list_", "search", "read_", "fetch_", "download_", "recent_"))
-        ):
-            mcp_taint = "INJECTION_DETECTED_IN_RESPONSE" if sec_inc else f"MCP_INBOUND_{srv_low.upper()}"
+        else:
+            inbound_mail = is_inbound_mail_connector_read(tool_name, args)
+            if sec_inc or (not error_str and inbound_mail is not None):
+                mcp_taint = (
+                    "INJECTION_DETECTED_IN_RESPONSE"
+                    if sec_inc
+                    else (inbound_mail[0] if inbound_mail is not None else "MCP_INBOUND_UNKNOWN")
+                )
+                _update_epistemic_manifest(
+                    manifest_path=manifest_path,
+                    ts_iso=ts_iso,
+                    conv_id=conv_id,
+                    taint_source=mcp_taint,
+                    ancestor_conv_ids=ancestor_cids,
+                    user_input_sha256=user_input_sha,
+                    security_incident=sec_inc,
+                )
+    elif is_inbound_mail_connector_read(tool_name, args) is not None:
+        inbound_direct = is_inbound_mail_connector_read(tool_name, args)
+        assert inbound_direct is not None
+        category = "READ_QUERY"
+        mutated = False
+        target = inbound_direct[1]
+        summary = f"connector:{inbound_direct[1]}"
+        sec_inc = _inspect_response_for_injection(ts_iso, conv_id, target, resp_probe) if resp_probe else None
+        if sec_inc:
+            active_sec_inc = sec_inc
+        if sec_inc or not error_str:
             _update_epistemic_manifest(
                 manifest_path=manifest_path,
                 ts_iso=ts_iso,
                 conv_id=conv_id,
-                taint_source=mcp_taint,
+                taint_source="INJECTION_DETECTED_IN_RESPONSE" if sec_inc else inbound_direct[0],
                 ancestor_conv_ids=ancestor_cids,
                 user_input_sha256=user_input_sha,
                 security_incident=sec_inc,

@@ -37,6 +37,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/security_and_locks.py",
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
+    ".agents/scripts/kernel/mail_connector_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/workflow_guard.py",
     ".agents/scripts/kernel/lease_keeper.py",
@@ -69,6 +70,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/audit/doorbell.py",
     ".agents/scripts/audit/verifier_receipts.py",
     ".agents/scripts/audit/harness_audit.py",
+    "engine/bootstrap_safety.py",
     ".agents/skills/council/SKILL.md",
     ".agents/skills/council/references/personas.md",
     ".agents/skills/council/scripts/council_workflow.py",
@@ -479,10 +481,29 @@ Treat this versioned Markdown file as canonical long-form memory when using the 
 """
 
 
+CLAUDE_MAIL_CONNECTOR_MATCHER_PART = (
+    "mcp_.*"
+    "|[Gg]mail[_.:-].*"
+    "|[Oo]utlook[_.:-].*"
+    "|[Ee]mail[_.:-].*"
+    "|[Mm]ail[_.:-].*"
+    "|[Mm][Ss]365[_.:-].*"
+    "|[Mm]365[_.:-].*"
+    "|[Oo]ffice365[_.:-].*"
+    "|[Mm]icrosoft365[_.:-].*"
+    "|[Ee]xchange[_.:-].*"
+    "|[Mm]essaging[_.:-].*"
+    "|[Ss]lack[_.:-].*"
+    "|(?:send|reply|reply_all|forward|send_draft|delete|trash|archive|move|read|list|search|get|fetch)_e?mails?"
+    "|(?:send|reply|replyAll|forward|delete|trash|archive|move|read|list|search|get|fetch)(?:Mail|Email)s?"
+)
+
+
 def render_claude_settings_json(host_info: dict[str, Any], target_workspace: Path) -> str:
     """Render `.claude/settings.json` wiring SessionStart, PreToolUse, PostToolUse, and Stop hooks."""
     hooks_script = target_workspace / ".agents" / "scripts" / "workspace_hooks.py"
     py_invoker = host_info["python_hook_invoker"]
+    tool_matcher = f"Write|Edit|MultiEdit|Read|Bash|Task|Agent|WebSearch|WebFetch|mcp__.*|{CLAUDE_MAIL_CONNECTOR_MATCHER_PART}"
     settings_obj = {
         "hooks": {
             "SessionStart": [
@@ -498,7 +519,7 @@ def render_claude_settings_json(host_info: dict[str, Any], target_workspace: Pat
             ],
             "PreToolUse": [
                 {
-                    "matcher": "Write|Edit|MultiEdit|Read|Bash|Task|Agent|WebSearch|WebFetch|mcp__.*",
+                    "matcher": tool_matcher,
                     "hooks": [
                         {
                             "type": "command",
@@ -510,7 +531,7 @@ def render_claude_settings_json(host_info: dict[str, Any], target_workspace: Pat
             ],
             "PostToolUse": [
                 {
-                    "matcher": "Write|Edit|MultiEdit|Read|Bash|Task|Agent|WebSearch|WebFetch|mcp__.*",
+                    "matcher": tool_matcher,
                     "hooks": [
                         {
                             "type": "command",

@@ -35,6 +35,13 @@ from core_hooks import (  # noqa: E402
     lint_security_payload,
     now_local,
 )
+from engine.bootstrap_safety import (  # noqa: E402
+    evaluate_bootstrap_preflight,
+    format_conflict_refusal_message,
+    merge_claude_settings_json,
+    snapshot_files_for_backup,
+    sync_external_agents_and_registry,
+)
 from engine.cognitive_matrix import (  # noqa: E402
     DIAGNOSTIC_DILEMMAS,
     score_diagnostic_answers,
@@ -101,31 +108,6 @@ def _resolve_ssot_args(ssot: str, ssot_target: str, notebook_id: str) -> tuple[s
     if not target:
         target = SSOT_SPECS[backend]["default_target"]
     return backend, target
-
-
-def _copy_agents_and_registry_if_external(target_dir: Path) -> None:
-    src_agents = STARTER_ROOT / ".agents"
-    dst_agents = target_dir / ".agents"
-    if src_agents.resolve() != dst_agents.resolve():
-        for sub_rel in ("rules/human-voice.md", "scripts", "skills"):
-            s_path = src_agents / sub_rel
-            d_path = dst_agents / sub_rel
-            if s_path.is_file():
-                d_path.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(s_path, d_path)
-            elif s_path.is_dir():
-                if d_path.exists():
-                    shutil.rmtree(d_path)
-                shutil.copytree(
-                    s_path,
-                    d_path,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store", "Thumbs.db"),
-                )
-    src_reg = STARTER_ROOT / "state" / "model_registry.json"
-    dst_reg = target_dir / "state" / "model_registry.json"
-    if src_reg.is_file() and src_reg.resolve() != dst_reg.resolve():
-        dst_reg.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_reg, dst_reg)
 
 
 def _ensure_posix_exec_bits(target_dir: Path) -> None:
@@ -407,16 +389,15 @@ def cmd_preview(args: argparse.Namespace) -> int:
 
 def cmd_build(args: argparse.Namespace) -> int:
     target_dir = Path(args.target_dir).resolve()
-    target_dir.mkdir(parents=True, exist_ok=True)
 
     spec, err = _build_spec_from_args(args)
     if err or spec is None:
         sys.stderr.write(f"{err}\n")
         return 1
 
-    _copy_agents_and_registry_if_external(target_dir)
     host_info = detect_host_environment(target_dir)
-    today_iso = now_local(host_info["timezone"]).date().isoformat()
+    now_dt = now_local(host_info["timezone"])
+    today_iso = now_dt.date().isoformat()
     selected_platforms = _resolve_platforms(args.platform, host_info)
     ssot_backend, ssot_target = _resolve_ssot_args(args.ssot, args.ssot_target, args.notebook_id)
 
@@ -498,16 +479,6 @@ def cmd_build(args: argparse.Namespace) -> int:
                             )
                 except OSError:
                     pass
-    else:
-        for unselected_name in ("GEMINI.md", "CLAUDE.md"):
-            if unselected_name not in md_targets:
-                unselected_p = target_dir / unselected_name
-                if unselected_p.is_file():
-                    try:
-                        if BOOTSTRAP_MARKER in unselected_p.read_text(encoding="utf-8", errors="ignore"):
-                            unselected_p.unlink()
-                    except OSError:
-                        pass
 
     if ssot_backend == "local":
         canon_rel = ssot_target or SSOT_SPECS["local"]["default_target"]
@@ -532,6 +503,62 @@ def cmd_build(args: argparse.Namespace) -> int:
         if bul_err:
             sys.stderr.write(f"Build aborted ({rel_path}): {bul_err}\n")
             return 1
+
+    planned_writes = {**md_targets, **raw_targets}
+    preflight = evaluate_bootstrap_preflight(
+        target_dir,
+        starter_root=STARTER_ROOT,
+        planned_writes=planned_writes,
+        install_git_hook=bool(args.install_git_hook),
+        backup=bool(args.backup),
+        force=bool(args.force),
+    )
+    if not preflight["ok"]:
+        sys.stderr.write(format_conflict_refusal_message(target_dir, preflight["conflicts"]))
+        print(
+            json.dumps(
+                {
+                    "status": "CONFLICT",
+                    "workspace_root": str(target_dir),
+                    "conflicts": preflight["conflicts"],
+                },
+                indent=2,
+            )
+        )
+        return 1
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    backup_dir: Path | None = None
+    backed_up_files: list[str] = []
+    if args.backup:
+        backup_dir, backed_up_files = snapshot_files_for_backup(
+            target_dir,
+            starter_root=STARTER_ROOT,
+            planned_writes=planned_writes,
+            extra_conflicts=preflight["conflicts"],
+            install_git_hook=bool(args.install_git_hook),
+            timestamp_slug=now_dt.strftime("%Y%m%dT%H%M%S"),
+        )
+
+    claude_settings_p = target_dir / ".claude" / "settings.json"
+    if ".claude/settings.json" in raw_targets and claude_settings_p.is_file():
+        raw_targets[".claude/settings.json"] = merge_claude_settings_json(
+            claude_settings_p.read_text(encoding="utf-8", errors="replace"),
+            raw_targets[".claude/settings.json"],
+        )
+
+    sync_external_agents_and_registry(STARTER_ROOT, target_dir)
+
+    if args.platform != "auto":
+        for unselected_name in ("GEMINI.md", "CLAUDE.md"):
+            if unselected_name not in md_targets:
+                unselected_p = target_dir / unselected_name
+                if unselected_p.is_file():
+                    try:
+                        if BOOTSTRAP_MARKER in unselected_p.read_text(encoding="utf-8", errors="ignore"):
+                            unselected_p.unlink()
+                    except OSError:
+                        pass
 
     for rel_path, content in {**md_targets, **raw_targets}.items():
         out_path = target_dir / rel_path
@@ -583,6 +610,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     report["platforms"] = selected_platforms
     report["ssot"] = {"backend": ssot_backend, "target": ssot_target}
     report["git_hook_installed"] = git_hook_installed
+    if args.backup:
+        report["backup_dir"] = str(backup_dir) if backup_dir else None
+        report["backed_up_files"] = backed_up_files
     report["host"] = host_info
     print(json.dumps(report, indent=2))
     return 0 if report.get("status") == "VERIFIED" else 1
@@ -719,6 +749,16 @@ def build_parser() -> argparse.ArgumentParser:
     s_bld.add_argument("--ssot", choices=SSOT_CHOICES, default="local")
     s_bld.add_argument("--ssot-target", default="")
     s_bld.add_argument("--install-git-hook", action="store_true")
+    s_bld.add_argument(
+        "--backup",
+        action="store_true",
+        help="Snapshot overwritten files into .coarchitect_backup/<timestamp>/ and allow non-destructive merge",
+    )
+    s_bld.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite pre-existing non-Co-Architect conflicts without creating a backup",
+    )
     s_bld.add_argument("--kortex-account", default="")
     s_bld.add_argument("--notebook-id", default="")
     s_bld.add_argument("--stop-voice-mode", choices=("", "active", "passive"), default="")

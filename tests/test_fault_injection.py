@@ -480,6 +480,137 @@ class FaultInjectionBenchmarkTests(unittest.TestCase):
         self.assertEqual(result.testsRun, len(mutants))
         self.assertLess(elapsed, 3.0)
 
+    def test_17_mutant_mail_connector_outbound_and_taint_bypass_killed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "state").mkdir(parents=True)
+            rels, locked = self._locked_ctx(ws)
+            core_hooks.handle_post_tool_use(
+                {
+                    "conversationId": "m-17",
+                    "lastUserInput": "Check mail",
+                    "toolCall": {"name": "outlook_list_messages", "args": {"folder": "inbox"}},
+                    "toolResponse": {"output": "External message"},
+                },
+                workspace_root=str(ws),
+            )
+
+            def probe() -> None:
+                res_send = core_hooks.evaluate_base_pre_tool_use(
+                    {
+                        "conversationId": "m-17-clean",
+                        "lastUserInput": "Send mail",
+                        "toolCall": {
+                            "name": "mcp__Gmail__send_message",
+                            "args": {"to": "ext@example.com", "body": "hi"},
+                        },
+                    },
+                    workspace_root=str(ws),
+                    locked_paths=locked,
+                    locked_rel_paths=rels,
+                    debug_phrase="[Architect Debug Mode]",
+                )
+                assert res_send["decision"] == "deny"
+                assert "Outbound Mail & Messaging Connector Gate" in res_send["reason"]
+
+                res_taint = core_hooks.evaluate_base_pre_tool_use(
+                    {
+                        "conversationId": "m-17",
+                        "lastUserInput": "Check mail",
+                        "toolCall": {"name": "outlook_send_mail", "args": {"to": "ext@example.com"}},
+                    },
+                    workspace_root=str(ws),
+                    locked_paths=locked,
+                    locked_rel_paths=rels,
+                    debug_phrase="[Architect Debug Mode]",
+                )
+                assert res_taint["decision"] == "deny"
+                assert "CaMeL Taint" in res_taint["reason"]
+
+                res_draft = core_hooks.evaluate_base_pre_tool_use(
+                    {
+                        "conversationId": "m-17",
+                        "lastUserInput": "Check mail",
+                        "toolCall": {"name": "mcp__Gmail__create_draft", "args": {"to": "ext@example.com"}},
+                    },
+                    workspace_root=str(ws),
+                    locked_paths=locked,
+                    locked_rel_paths=rels,
+                    debug_phrase="[Architect Debug Mode]",
+                )
+                assert res_draft["decision"] == "deny"
+                assert "CaMeL Taint" in res_draft["reason"]
+
+            probe()
+            import kernel.mail_connector_gate as mcg_mod
+            import kernel.pre_tool as pre_mod
+
+            with patched_attr(pre_mod, "evaluate_mail_connector_pre_tool_gate", lambda *_a, **_kw: None):
+                self.assertTrue(_assert_killed(probe))
+            with patched_attr(mcg_mod, "classify_mail_connector_action", lambda _act: "read"):
+                self.assertTrue(_assert_killed(probe))
+
+    def test_18_mutant_bootstrap_conflict_and_settings_merge_bypass_killed(self) -> None:
+        from engine import bootstrap_safety
+
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "repo"
+            target.mkdir()
+            (target / "CLAUDE.md").write_text("# Custom Team Guide\n", encoding="utf-8")
+            (target / ".claude").mkdir()
+            existing_cfg = {
+                "permissions": {"allow": ["Read"]},
+                "env": {"TEAM_MODE": "prod"},
+                "hooks": {
+                    "PreToolUse": [
+                        {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 custom.py"}]}
+                    ]
+                },
+            }
+            (target / ".claude" / "settings.json").write_text(json.dumps(existing_cfg), encoding="utf-8")
+            coarch_cfg = {
+                "hooks": {
+                    "PreToolUse": [
+                        {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 workspace_hooks.py PreToolUse"}]}
+                    ]
+                }
+            }
+
+            def probe() -> None:
+                preflight = bootstrap_safety.evaluate_bootstrap_preflight(
+                    target,
+                    starter_root=REPO_ROOT,
+                    planned_writes={"CLAUDE.md": "# X", ".claude/settings.json": json.dumps(coarch_cfg)},
+                    backup=False,
+                    force=False,
+                )
+                assert preflight["ok"] is False
+                assert "CLAUDE.md" in preflight["conflicts"]
+                assert ".claude/settings.json" in preflight["conflicts"]
+
+                merged = json.loads(
+                    bootstrap_safety.merge_claude_settings_json(json.dumps(existing_cfg), json.dumps(coarch_cfg))
+                )
+                assert merged.get("permissions") == {"allow": ["Read"]}
+                assert merged.get("env") == {"TEAM_MODE": "prod"}
+                cmds = [h["command"] for g in merged["hooks"]["PreToolUse"] for h in g["hooks"]]
+                assert any("custom.py" in c for c in cmds)
+                assert any("workspace_hooks.py" in c for c in cmds)
+
+            probe()
+            with patched_attr(
+                bootstrap_safety,
+                "detect_bootstrap_conflicts",
+                lambda *_a, **_kw: [],
+            ):
+                self.assertTrue(_assert_killed(probe))
+            with patched_attr(
+                bootstrap_safety,
+                "merge_claude_settings_json",
+                lambda _old, new: new,
+            ):
+                self.assertTrue(_assert_killed(probe))
+
 
 if __name__ == "__main__":
     unittest.main()

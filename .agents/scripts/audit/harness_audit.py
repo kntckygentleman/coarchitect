@@ -31,6 +31,7 @@ REQUIRED_KERNEL_FILES: tuple[str, ...] = (
     ".agents/scripts/kernel/security_and_locks.py",
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
+    ".agents/scripts/kernel/mail_connector_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/workflow_guard.py",
     ".agents/scripts/kernel/lease_keeper.py",
@@ -149,7 +150,7 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
 
     voice_ok = True
     for root, dirs, files in os.walk(ws_dir):
-        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".venv", "venv", "scratch", ".mypy_cache", ".ruff_cache")]
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__", ".venv", "venv", "scratch", ".mypy_cache", ".ruff_cache", ".coarchitect_backup")]
         for fn in files:
             if not fn.lower().endswith(".md"):
                 continue
@@ -182,7 +183,7 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
 
     size_ok = True
     max_py_lines = 800
-    skip_size_dirs = {".git", "__pycache__", ".venv", "venv", "env", "node_modules", "scratch", ".mypy_cache", ".ruff_cache"}
+    skip_size_dirs = {".git", "__pycache__", ".venv", "venv", "env", "node_modules", "scratch", ".mypy_cache", ".ruff_cache", ".coarchitect_backup"}
     for root, dirs, files in os.walk(ws_dir):
         dirs[:] = [d for d in sorted(dirs) if d not in skip_size_dirs]
         for fn in sorted(files):

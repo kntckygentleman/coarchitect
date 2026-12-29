@@ -74,6 +74,7 @@ class V240EnsembleAndAnomaliesTests(unittest.TestCase):
                 ("eval('1+1')", "Workflow Host-Execution Gate"),
                 ("import os\nos.popen('ls')", "Workflow Host-Execution Gate"),
                 ("p = '.env'\nprint(p)", "Secret Isolation Gate"),
+                ("agent('check', model=picked)", "Workflow Model Tiering Gate"),
             ):
                 res = self._pre(ws, "run_workflow", {"Script": script})
                 self.assertEqual(res["decision"], "deny", script)
@@ -501,6 +502,38 @@ class V240EnsembleAndAnomaliesTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(cli_chk.returncode, 0, cli_chk.stderr)
+
+            class _BudgetExceededError(Exception):
+                pass
+
+            def _budget_judge_agent(prompt: str, schema: dict, role: str, **_kw: object) -> _Handle:
+                if role.startswith("Engineer "):
+                    return _fake_agent(prompt, schema, role, **_kw)
+                class _FailHandle:
+                    conversation_id = "cid-judge-fail"
+                    def __await__(self):  # type: ignore[no-untyped-def]
+                        async def _boom() -> dict:
+                            raise _BudgetExceededError("budget exhausted")
+                        return _boom().__await__()
+                return _FailHandle()  # type: ignore[return-value]
+
+            with self.assertRaises(_BudgetExceededError):
+                asyncio.run(
+                    fanout_workflow.run_fanout_workflow(
+                        {
+                            "goal": "Propagate judge budget error",
+                            "variants": ["v_one: a", "v_two: b", "v_three: c"],
+                            "test_cmd": "python3 -m unittest",
+                            "run_dir": str(run_dir),
+                        },
+                        agent=_budget_judge_agent,
+                        parallel=_fake_parallel,
+                        phase=lambda _n: None,
+                        log=lambda *_a: None,
+                        with_budget=_run_budget,
+                        budget_exc_cls=_BudgetExceededError,
+                    )
+                )
 
     def test_host_probe_does_not_infer_kortex_from_outbound_skill(self) -> None:
         with tempfile.TemporaryDirectory() as td:

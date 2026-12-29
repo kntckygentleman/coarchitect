@@ -20,6 +20,7 @@ from .constants import (
     TIER_2_PRACTITIONER_DOMAINS, WORKER_SUBAGENT_TYPES, _GMAIL_CMD_HEAD,
     _path_is_within,
 )
+from .mail_connector_gate import parse_non_mcp_mail_connector_tool
 from .patterns import (  # noqa: F401
     _ALPHA_WORD4_RE,
     _LEXICAL_SUFFIXES,
@@ -550,7 +551,15 @@ def normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "args": {"ServerName": srv_name, "ToolName": mcp_tool_name, "Arguments": dict(ti)},
         }
     else:
-        tc = {"name": raw_tool, "args": dict(ti)}
+        conn_hit = parse_non_mcp_mail_connector_tool(raw_tool)
+        if conn_hit is not None:
+            srv_name, mcp_tool_name = conn_hit
+            tc = {
+                "name": "call_mcp_tool",
+                "args": {"ServerName": srv_name, "ToolName": mcp_tool_name, "Arguments": dict(ti)},
+            }
+        else:
+            tc = {"name": raw_tool, "args": dict(ti)}
 
     out["toolCall"] = tc
     return out

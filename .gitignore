@@ -42,6 +42,7 @@ state/*.lock
 scratch/
 .iterate_stage/
 iterate_stage/
+.coarchitect_backup/
 
 # OS metadata
 .DS_Store
