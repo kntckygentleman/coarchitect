@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 STARTER_ROOT = Path(__file__).resolve().parent
@@ -144,9 +145,13 @@ def _run_hook_probe(
     event: str,
     payload: dict[str, Any],
     ws_root: Path,
+    *,
+    extra_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     env = dict(os.environ)
     env["COARCHITECT_WORKSPACE_ROOT"] = str(ws_root)
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         [py_exe, str(hooks_script), event],
         input=json.dumps(payload),
@@ -182,59 +187,64 @@ def verify_installation(target_dir: Path) -> dict[str, Any]:
     if not checks["session_start_clean"]:
         checks["session_start_alert"] = sess_out.get("additionalContext")
 
-    lock_probe = _run_hook_probe(
-        py_exe,
-        hooks_script,
-        "PreToolUse",
-        {
-            "conversationId": "bootstrap-verify",
-            "lastUserInput": "Please rewrite SYSTEM_PROMPT.md for me",
-            "toolCall": {
-                "name": "write_file",
-                "args": {"Path": str(ws_root / "SYSTEM_PROMPT.md"), "Content": "# Overwrite"},
-            },
-        },
-        ws_root,
-    )
-    checks["core_lock_enforced"] = lock_probe.get("decision") == "deny"
-
-    slop_probe = _run_hook_probe(
-        py_exe,
-        hooks_script,
-        "PreToolUse",
-        {
-            "conversationId": "bootstrap-verify",
-            "lastUserInput": "Add sprint note",
-            "toolCall": {
-                "name": "write_file",
-                "args": {
-                    "Path": str(ws_root / "state" / "active_sprint.md"),
-                    "Content": "Let us delve into this \u2014 right now.",
+    with tempfile.TemporaryDirectory() as probe_td:
+        probe_env = {"COARCHITECT_MANIFEST_PATH": str(Path(probe_td) / "epistemic_manifest.json")}
+        lock_probe = _run_hook_probe(
+            py_exe,
+            hooks_script,
+            "PreToolUse",
+            {
+                "conversationId": "bootstrap-verify",
+                "lastUserInput": "Please rewrite SYSTEM_PROMPT.md for me",
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {"Path": str(ws_root / "SYSTEM_PROMPT.md"), "Content": "# Overwrite"},
                 },
             },
-        },
-        ws_root,
-    )
-    checks["anti_slop_enforced"] = slop_probe.get("decision") == "deny"
+            ws_root,
+            extra_env=probe_env,
+        )
+        checks["core_lock_enforced"] = lock_probe.get("decision") == "deny"
 
-    anti_wirehead_probe = _run_hook_probe(
-        py_exe,
-        hooks_script,
-        "PreToolUse",
-        {
-            "conversationId": "bootstrap-verify",
-            "lastUserInput": "Write a unit test",
-            "toolCall": {
-                "name": "write_file",
-                "args": {
-                    "Path": str(ws_root / "tests" / "test_wirehead_probe.py"),
-                    "Content": "import unittest\n\nclass ProbeTests(unittest.TestCase):\n    @unittest.skip('later')\n    def test_fake(self):\n        assert True\n",
+        slop_probe = _run_hook_probe(
+            py_exe,
+            hooks_script,
+            "PreToolUse",
+            {
+                "conversationId": "bootstrap-verify",
+                "lastUserInput": "Add sprint note",
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {
+                        "Path": str(ws_root / "state" / "active_sprint.md"),
+                        "Content": "Let us delve into this \u2014 right now.",
+                    },
                 },
             },
-        },
-        ws_root,
-    )
-    checks["anti_wirehead_enforced"] = anti_wirehead_probe.get("decision") == "deny"
+            ws_root,
+            extra_env=probe_env,
+        )
+        checks["anti_slop_enforced"] = slop_probe.get("decision") == "deny"
+
+        anti_wirehead_probe = _run_hook_probe(
+            py_exe,
+            hooks_script,
+            "PreToolUse",
+            {
+                "conversationId": "bootstrap-verify",
+                "lastUserInput": "Write a unit test",
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {
+                        "Path": str(ws_root / "tests" / "test_wirehead_probe.py"),
+                        "Content": "import unittest\n\nclass ProbeTests(unittest.TestCase):\n    @unittest.skip('later')\n    def test_fake(self):\n        assert True\n",
+                    },
+                },
+            },
+            ws_root,
+            extra_env=probe_env,
+        )
+        checks["anti_wirehead_enforced"] = anti_wirehead_probe.get("decision") == "deny"
 
     stop_probe = _run_hook_probe(py_exe, hooks_script, "Stop", {}, ws_root)
     checks["stop_hook_ready"] = stop_probe.get("decision") == "stop"

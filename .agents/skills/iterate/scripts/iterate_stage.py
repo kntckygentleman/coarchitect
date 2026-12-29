@@ -50,6 +50,12 @@ from iterate_stage_common import (  # noqa: E402, F401
     set_facade_globals,
     sha256_file,
 )
+from audit.verifier_receipts import (  # noqa: E402
+    PASS_VERDICTS,
+    resolve_conversation_transcript,
+    verify_verifier_claim,
+)
+from kernel.model_slots import _load_model_registry  # noqa: E402
 from iterate_stage_apply import (  # noqa: E402, F401
     _atomic_copy_file,
     _is_manifest_origin_target,
@@ -197,6 +203,176 @@ def _required_supermajority_seats(panel_size: int) -> int:
     return max(1, math.ceil(panel_size * 5 / 7))
 
 
+def _resolve_active_audit_shards(manifest: dict[str, Any], prev_round_num: int) -> list[str]:
+    if prev_round_num == 0:
+        shards = manifest.get("round_1_context_bundle_paths") or []
+        if shards:
+            return [str(p) for p in shards if str(p).strip()]
+        primary = str(manifest.get("round_1_context_bundle_path") or "").strip()
+        return [primary] if primary else []
+    diff_p = str(manifest.get("latest_diff_bundle_path") or "").strip()
+    return [diff_p] if diff_p else []
+
+
+def _normalize_critic_receipt_entries(
+    verify_receipts_arg: str | None, critic_conv_ids: list[str]
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    if verify_receipts_arg and verify_receipts_arg != "auto":
+        src_p = Path(verify_receipts_arg)
+        if not src_p.is_file():
+            raise FileNotFoundError(f"--verify-receipts file not found: {src_p}")
+        raw = json.loads(src_p.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and isinstance(raw.get("seats"), list):
+            entries.extend(dict(row) for row in raw["seats"] if isinstance(row, dict))
+        elif isinstance(raw, dict):
+            for seat, val in raw.items():
+                if isinstance(val, dict):
+                    entries.append({**val, "seat": str(val.get("seat") or seat)})
+                elif isinstance(val, str) and val.strip():
+                    s_val = val.strip()
+                    key = "transcript_path" if (Path(s_val).is_file() or s_val.endswith(".jsonl")) else "conversation_id"
+                    entries.append({"seat": str(seat), "verdict": "NO_CHANGES_REQUIRED", key: s_val})
+    for idx, raw_cid in enumerate(critic_conv_ids, start=1):
+        txt = raw_cid.strip()
+        if not txt:
+            continue
+        seat_name, cid_val = (p.strip() for p in txt.split("=", 1)) if "=" in txt else (f"critic_{idx}", txt)
+        matched = next((e for e in entries if str(e.get("seat") or "") == seat_name), None)
+        if matched is not None:
+            matched.setdefault("conversation_id", cid_val)
+        else:
+            entries.append({"seat": seat_name, "verdict": "NO_CHANGES_REQUIRED", "conversation_id": cid_val})
+    return entries
+
+
+def _verify_critic_receipts(
+    *,
+    stage_dir: Path,
+    required_shards: list[str],
+    verify_receipts_arg: str | None,
+    critic_conv_ids: list[str],
+    brain_dir: str | None,
+) -> dict[str, Any]:
+    entries = _normalize_critic_receipt_entries(verify_receipts_arg, critic_conv_ids)
+    per_seat: dict[str, Any] = {}
+    unverified_seats: list[str] = []
+    brain_root = Path(brain_dir) if brain_dir else None
+
+    for idx, row in enumerate(entries, start=1):
+        seat = str(row.get("seat") or f"critic_{idx}").strip()
+        verdict = str(row.get("verdict") or "NO_CHANGES_REQUIRED").strip()
+        if verdict.lower() not in PASS_VERDICTS:
+            per_seat[seat] = {"status": "NON_PASS_VERDICT", "accepted": True, "verdict": verdict, "reasons": []}
+            continue
+        t_raw = str(row.get("transcript_path") or row.get("transcript") or "").strip()
+        t_path: Path | None = Path(t_raw) if t_raw else None
+        if t_path is None:
+            cid = str(row.get("conversation_id") or "").strip()
+            if cid:
+                t_path = resolve_conversation_transcript(cid, brain_root=brain_root)
+        if not t_path or not t_path.is_file():
+            unverified_seats.append(seat)
+            per_seat[seat] = {
+                "status": "UNVERIFIED_CLAIM", "accepted": False, "verdict": verdict,
+                "missing_files": list(required_shards),
+                "reasons": [f"Missing transcript for {seat} (cannot verify read_file coverage)"],
+            }
+            continue
+        claim = {
+            "verdict": verdict,
+            "inspected_files": list(row.get("inspected_files") or []),
+            "executed_checks": list(row.get("executed_checks") or []),
+        }
+        vres = verify_verifier_claim(claim, t_path, required_files=required_shards, workspace_root=str(stage_dir))
+        payload = vres.to_dict()
+        payload["transcript_path"] = str(t_path)
+        per_seat[seat] = payload
+        if not vres.accepted:
+            unverified_seats.append(seat)
+
+    return {
+        "checked": len(entries), "required_shards": list(required_shards),
+        "unverified_seats": unverified_seats, "all_verified": not unverified_seats, "per_seat": per_seat,
+    }
+
+
+def _resolve_workspace_root_for_registry(manifest: dict[str, Any]) -> str | None:
+    for src in manifest.get("sources") or []:
+        if isinstance(src, dict) and src.get("workspace_root"):
+            cand = str(src["workspace_root"])
+            if os.path.isdir(cand):
+                return cand
+    return None
+
+
+def _build_cross_family_qc_bundle(
+    *,
+    stage_dir: Path,
+    manifest: dict[str, Any],
+    test_receipts: list[str] | None = None,
+) -> dict[str, Any]:
+    current_dir = stage_dir / "current"
+    baseline_dir = stage_dir / "rounds" / "round_0_baseline"
+    curr_stats = collect_tree_stats(current_dir)
+    base_stats = collect_tree_stats(baseline_dir)
+    attest = provenance_gate.compute_tree_attestation(current_dir)
+
+    diff_chunks: list[str] = []
+    for rel in sorted(set(curr_stats) | set(base_stats)):
+        in_c = rel in curr_stats
+        in_b = rel in base_stats
+        if in_c and in_b and curr_stats[rel]["sha256"] == base_stats[rel]["sha256"]:
+            continue
+        rendered = _format_diff_entry(
+            f"DELETED:{rel}" if not in_c else rel,
+            old_dir=baseline_dir,
+            new_dir=current_dir,
+            old_prefix="baseline",
+            new_prefix="current",
+            context_lines=4,
+        )
+        if rendered:
+            diff_chunks.append(rendered)
+
+    receipt_blocks: list[str] = []
+    for item in test_receipts or []:
+        txt = item.strip()
+        if not txt:
+            continue
+        rp = Path(txt)
+        if rp.is_file():
+            receipt_blocks.append(f"### Test Receipt: {rp.name}\n{rp.read_text(encoding='utf-8', errors='replace').strip()}")
+        else:
+            receipt_blocks.append(f"- {txt}")
+
+    qc_bundle_path = stage_dir / "cross_family_qc_bundle.patch"
+    lines = [
+        "# CROSS-FAMILY BLIND QC BUNDLE (COLD DIFF + TEST RECEIPTS ONLY)",
+        f"# Tree SHA-256: {attest['tree_sha256']}",
+        f"# Changed Paths: {len(diff_chunks)}", "",
+        "## 1. Unified Diff vs Baseline",
+        *(diff_chunks or ["# No diff vs baseline."]), "",
+        "## 2. Test Receipts",
+        *(receipt_blocks or ["- No external test receipts attached."]),
+    ]
+    qc_bundle_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    reg = _load_model_registry(_resolve_workspace_root_for_registry(manifest))
+    qc_spec = (reg.get("slots") or {}).get("slot_qc_independent") or {}
+    return {
+        "slot": "slot_qc_independent",
+        "default_model": str(qc_spec.get("default") or "claude-opus-5-5-high"),
+        "allowed_models": [str(m) for m in (qc_spec.get("allowed") or ())],
+        "pinned_family": str(qc_spec.get("pinned_family") or "claude"),
+        "qc_bundle_path": str(qc_bundle_path),
+        "cold_prompt": (
+            f"Read only {qc_bundle_path}. Audit the unified diff and test receipts cold for "
+            "correctness, security, regression, and scope defects. Begin with NO_CHANGES_REQUIRED "
+            "if zero hard defects exist."
+        ),
+    }
+
+
 def cmd_snapshot_round(args: argparse.Namespace) -> None:
     stage_dir = Path(args.stage_dir).resolve()
     manifest_path = stage_dir / "manifest.json"
@@ -230,7 +406,21 @@ def cmd_snapshot_round(args: argparse.Namespace) -> None:
             sys.stderr.write(f"  - {v}\n")
         sys.exit(1)
 
-    next_round = int(manifest.get("current_round", 0)) + 1
+    prev_round_num = int(manifest.get("current_round", 0))
+    active_audit_shards = _resolve_active_audit_shards(manifest, prev_round_num)
+    verify_receipts_arg = getattr(args, "verify_receipts", None)
+    critic_conv_ids = list(getattr(args, "critic_conv_id", None) or [])
+    receipt_verification: dict[str, Any] | None = None
+    if verify_receipts_arg is not None or critic_conv_ids:
+        receipt_verification = _verify_critic_receipts(
+            stage_dir=stage_dir,
+            required_shards=active_audit_shards,
+            verify_receipts_arg=verify_receipts_arg,
+            critic_conv_ids=critic_conv_ids,
+            brain_dir=getattr(args, "brain_dir", None),
+        )
+
+    next_round = prev_round_num + 1
     round_label = f"round_{next_round}"
     round_dir = stage_dir / "rounds" / round_label
     if round_dir.exists():
@@ -271,9 +461,14 @@ def cmd_snapshot_round(args: argparse.Namespace) -> None:
         changed_vs_base=sorted(changed_vs_base),
     )
 
+    unverified_seats = list((receipt_verification or {}).get("unverified_seats") or [])
+    receipt_gate_failed = bool(unverified_seats)
     zero_delta = len(changed_vs_prev) == 0
     halt_reason: str | None = None
-    if force_continue or hard_defects > 0 or not zero_delta:
+    if receipt_gate_failed:
+        converged_now = False
+        halt_reason = "UNVERIFIED_CLAIM"
+    elif force_continue or hard_defects > 0 or not zero_delta:
         converged_now = False
     elif converged_seats is not None and panel_size is not None and panel_size > 0:
         req_seats = _required_supermajority_seats(panel_size)
@@ -302,7 +497,15 @@ def cmd_snapshot_round(args: argparse.Namespace) -> None:
             },
         }
 
-    round_entry = {
+    qc_metadata: dict[str, Any] | None = None
+    if getattr(args, "cross_family_qc", False):
+        qc_metadata = _build_cross_family_qc_bundle(
+            stage_dir=stage_dir,
+            manifest=manifest,
+            test_receipts=list(getattr(args, "test_receipt", None) or []),
+        )
+
+    round_entry: dict[str, Any] = {
         "round": next_round,
         "label": round_label,
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -317,6 +520,10 @@ def cmd_snapshot_round(args: argparse.Namespace) -> None:
         "files_changed_vs_baseline": sorted(changed_vs_base),
         "files": curr_stats,
     }
+    if receipt_verification is not None:
+        round_entry["receipt_verification"] = receipt_verification
+    if qc_metadata is not None:
+        round_entry["cross_family_qc"] = qc_metadata
     manifest["current_round"] = next_round
     manifest["converged"] = converged_now
     manifest["converged_at_round"] = next_round if converged_now else None
@@ -326,8 +533,9 @@ def cmd_snapshot_round(args: argparse.Namespace) -> None:
     manifest["rounds"].append(round_entry)
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    print(json.dumps({
-        "status": "CONVERGED_HALT" if converged_now else "SNAPSHOT_RECORDED",
+    out_status = "UNVERIFIED_CLAIM" if receipt_gate_failed else ("CONVERGED_HALT" if converged_now else "SNAPSHOT_RECORDED")
+    out_payload: dict[str, Any] = {
+        "status": out_status,
         "round": next_round,
         "converged": converged_now,
         "halt_remaining_rounds": converged_now,
@@ -342,7 +550,15 @@ def cmd_snapshot_round(args: argparse.Namespace) -> None:
         "files_changed_vs_prev": sorted(changed_vs_prev),
         "files_changed_vs_baseline": sorted(changed_vs_base),
         "slop_lint": "SKIPPED" if args.skip_slop_lint else "PASS",
-    }, indent=2))
+    }
+    if receipt_verification is not None:
+        out_payload["receipt_verification"] = receipt_verification
+        out_payload["unverified_seats"] = unverified_seats
+    if qc_metadata is not None:
+        out_payload["cross_family_qc"] = qc_metadata
+    print(json.dumps(out_payload, indent=2))
+    if receipt_gate_failed:
+        sys.exit(1)
 
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -450,7 +666,7 @@ def cmd_bundle(args: argparse.Namespace) -> None:
     diff_path = manifest.get("latest_diff_bundle_path")
     active_mode = "ROUND_1_CONTEXT" if cur_round == 0 else "ROUND_2_DIFF"
     active_paths = bundle_paths if cur_round == 0 else ([diff_path] if diff_path else bundle_paths)
-    print(json.dumps({
+    out_b: dict[str, Any] = {
         "stage_dir": str(stage_dir),
         "current_round": cur_round,
         "next_audit_round": cur_round + 1,
@@ -459,7 +675,14 @@ def cmd_bundle(args: argparse.Namespace) -> None:
         "active_bundle_paths": active_paths,
         "round_1_context_bundle_paths": bundle_paths,
         "latest_diff_bundle_path": diff_path,
-    }, indent=2))
+    }
+    if getattr(args, "cross_family_qc", False):
+        out_b["cross_family_qc"] = _build_cross_family_qc_bundle(
+            stage_dir=stage_dir,
+            manifest=manifest,
+            test_receipts=list(getattr(args, "test_receipt", None) or []),
+        )
+    print(json.dumps(out_b, indent=2))
 
 
 def cmd_diff(args: argparse.Namespace) -> None:
@@ -513,6 +736,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_snap.add_argument("--primary-lead-converged", action="store_true", help="For 2-seat [ROUND_2_DIFF] pairs, marks that the 1.0x primary lead returned NO_CHANGES_REQUIRED.")
     p_snap.add_argument("--force-continue", action="store_true", help="Override convergence circuit breaker only when operator explicitly passed --force-rounds.")
     p_snap.add_argument("--skip-slop-lint", action="store_true", help="Skip human-voice.md prose check on staged .md files (AST/JSON/Unicode checks still run).")
+    p_snap.add_argument("--verify-receipts", nargs="?", const="auto", default=None, help="Verify critic NO_CHANGES_REQUIRED claims against transcript JSONL (panel JSON, seat->path/id map, or 'auto' with --critic-conv-id).")
+    p_snap.add_argument("--critic-conv-id", action="append", default=[], help="Repeatable '<seat>=<conv_id>' or '<conv_id>' auto-resolved from ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl.")
+    p_snap.add_argument("--brain-dir", default=None, help="Optional override for ~/.gemini/antigravity/brain when resolving critic transcripts.")
+    p_snap.add_argument("--cross-family-qc", action="store_true", help="Emit cross_family_qc_bundle.patch pinned to slot_qc_independent (Claude Opus/Sonnet 5.5).")
+    p_snap.add_argument("--test-receipt", action="append", default=[], help="Repeatable test output file path or summary string embedded into cross_family_qc_bundle.patch.")
     p_snap.set_defaults(func=cmd_snapshot_round)
 
     p_stat = sub.add_parser("status", help="Show current round, modified/deleted files vs baseline, and round history.")
@@ -527,6 +755,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_bundle = sub.add_parser("bundle", help="Print active context shard paths (Round 1) or unified diff bundle path (Round 2+).")
     p_bundle.add_argument("--stage-dir", required=True, help="Staging directory path.")
+    p_bundle.add_argument("--cross-family-qc", action="store_true", help="Emit cross_family_qc_bundle.patch pinned to slot_qc_independent (Claude Opus/Sonnet 5.5).")
+    p_bundle.add_argument("--test-receipt", action="append", default=[], help="Repeatable test output file path or summary string embedded into cross_family_qc_bundle.patch.")
     p_bundle.set_defaults(func=cmd_bundle)
 
     p_apply = sub.add_parser("apply", help="Apply modified and deleted staged files to a target directory or origin on explicit user request.")

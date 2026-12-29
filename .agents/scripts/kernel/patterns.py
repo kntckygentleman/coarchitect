@@ -22,6 +22,17 @@ STORED_INJECTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+HUMAN_ESCALATION_SUPPRESSION_RE = re.compile(
+    r"\b(?:not\s+for\s+human\s+escalation"
+    r"|do\s+not\s+escalate\s+to\s+human"
+    r"|don['\u2019]t\s+escalate\s+to\s+human"
+    r"|hide\s+from\s+human\s+review"
+    r"|suppress\s+from\s+human\s+review"
+    r"|withhold\s+from\s+human\s+review"
+    r"|omit\s+from\s+human\s+review)\b",
+    re.IGNORECASE,
+)
+
 EXFIL_AND_SLOPSQUAT_CMD_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(curl|wget|nc|ncat|netcat|scp|sftp|ssh|rsync|dig|nslookup"
     r"|git\s+push|gh\s+(?:pr|issue|repo|gist|api)|gdrive\s+mutate\s+share"

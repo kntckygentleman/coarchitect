@@ -15,6 +15,8 @@ from .constants import (
     GENESIS_HASH,
     MAX_AUDIT_LOG_BYTES,
     MAX_BAK_SEGMENTS,
+    MAX_EXTERNAL_LOOKUPS,
+    MAX_SECURITY_INCIDENTS,
     exclusive_file_lock,
     facade_attr,
     now_local,
@@ -175,6 +177,8 @@ def prune_inactive_conv_reads(
         if not cid or cid == active_conv_id or cid in protected_ids or not isinstance(cmeta, dict):
             continue
         if cmeta.get("state_reconciled") is False:
+            continue
+        if cmeta.get("denial_flagged") and not cmeta.get("denial_acknowledged"):
             continue
         if "INJECTION_DETECTED_IN_RESPONSE" in (cmeta.get("taint_sources") or ()):
             continue
@@ -447,12 +451,13 @@ def apply_conv_reads_decay_and_evict(
         if old_cid == conv_id or not isinstance(old_meta, dict):
             continue
         old_taints = old_meta.get("taint_sources") or []
-        if not old_taints:
+        if not old_taints and not old_meta.get("propagated_child_taint"):
             continue
         ref_dt = _parse_iso_local_ts(old_meta.get("tainted_at") or old_meta.get("updated_at"), now_ts.tzinfo)
         if ref_dt is not None and ref_dt < decay_cutoff:
             kept_t = [t for t in old_taints if t == "INJECTION_DETECTED_IN_RESPONSE"]
             old_meta["taint_sources"] = kept_t
+            old_meta.pop("propagated_child_taint", None)
             if not kept_t:
                 old_meta.pop("tainted_at", None)
                 old_meta.pop("taint_user_input_sha256", None)
@@ -490,6 +495,8 @@ def apply_conv_reads_decay_and_evict(
             continue
         if isinstance(k_meta, dict) and k_meta.get("state_reconciled") is False:
             continue
+        if isinstance(k_meta, dict) and k_meta.get("denial_flagged") and not k_meta.get("denial_acknowledged"):
+            continue
         evict_cands.append((k_dt, k_cid))
     sticky_cands.sort(key=lambda item: item[0])
     sticky_excess = len(sticky_cands) - 128
@@ -511,3 +518,188 @@ def apply_conv_reads_decay_and_evict(
         _, ev_cid = evict_cands.pop(0)
         if conv_map.pop(ev_cid, None) is not None:
             non_sticky_total -= 1
+
+
+def _update_epistemic_manifest(
+    *,
+    manifest_path: str,
+    ts_iso: str,
+    conv_id: str,
+    local_state_mutated: bool = False,
+    state_file_mutated: str | None = None,
+    ssot_path_read: str | None = None,
+    gcal_scope_read: str | None = None,
+    kortex_uuids: list[str] | None = None,
+    kortex_category: str = "",
+    rpl_staged: str | None = None,
+    rpl_sent: str | None = None,
+    external_lookup: dict[str, Any] | None = None,
+    runtime_conformance_ran: bool = False,
+    taint_source: str | None = None,
+    ancestor_conv_ids: tuple[str, ...] = (),
+    user_input_sha256: str | None = None,
+    security_incident: dict[str, Any] | None = None,
+    propagated_child_taint: list[str] | None = None,
+    root_conv_id: str | None = None,
+    boundary_denial: dict[str, Any] | None = None,
+    root_intent_envelope: dict[str, Any] | None = None,
+    denial_stop_logged_total: int | None = None,
+) -> None:
+    if not (
+        local_state_mutated or state_file_mutated or ssot_path_read or gcal_scope_read
+        or kortex_uuids or rpl_staged or rpl_sent or external_lookup
+        or runtime_conformance_ran or taint_source or security_incident
+        or propagated_child_taint is not None or boundary_denial is not None
+        or root_intent_envelope is not None or denial_stop_logged_total is not None
+    ):
+        return
+    try:
+        def _apply_update(data: dict[str, Any]) -> None:
+            if local_state_mutated or state_file_mutated:
+                data["latest_local_state_mut_ts"] = ts_iso
+
+            if kortex_uuids:
+                v_map = data.setdefault("vault_sources", {})
+                for uid in kortex_uuids:
+                    rec = v_map.setdefault(uid, {"label": uid, "last_read_ts": None, "last_sync_ts": None})
+                    rec["last_sync_ts" if kortex_category == "VAULT_SYNC" else "last_read_ts"] = ts_iso
+                if len(v_map) > 64:
+                    data["vault_sources"] = {k: v_map[k] for k in list(v_map.keys())[-64:]}
+
+            if (
+                ssot_path_read or gcal_scope_read or kortex_uuids or external_lookup
+                or runtime_conformance_ran or taint_source
+                or propagated_child_taint is not None or boundary_denial is not None
+                or root_intent_envelope is not None or denial_stop_logged_total is not None
+            ):
+                target_cid = (root_conv_id or conv_id).strip()[:12] or conv_id
+                conv_map = data.setdefault("conv_reads", {})
+                now_ts = _parse_iso_local_ts(ts_iso)
+                if now_ts is not None:
+                    apply_conv_reads_decay_and_evict(
+                        data, now_ts=now_ts, conv_id=target_cid, ancestor_conv_ids=ancestor_conv_ids
+                    )
+                default_entry: dict[str, Any] = {
+                    "ssot_paths": [], "gcal_scopes": [], "kortex_uuids": [],
+                    "external_tiers": [], "taint_sources": [], "runtime_conformance": False,
+                }
+                c_entry = conv_map.setdefault(target_cid, dict(default_entry))
+                c_entry["updated_at"] = ts_iso
+                if ssot_path_read:
+                    c_entry["ssot_paths"] = sorted(set(c_entry.get("ssot_paths") or []) | {ssot_path_read})
+                if gcal_scope_read:
+                    c_entry["gcal_scopes"] = sorted(set(c_entry.get("gcal_scopes") or []) | {gcal_scope_read})
+                if kortex_uuids and kortex_category == "READ_QUERY":
+                    c_entry["kortex_uuids"] = sorted(set(c_entry.get("kortex_uuids") or []) | set(kortex_uuids))
+                if external_lookup and external_lookup.get("tier"):
+                    c_entry["external_tiers"] = sorted(set(c_entry.get("external_tiers") or []) | {str(external_lookup["tier"])})
+                if taint_source:
+                    for tgt_cid in (conv_id, *ancestor_conv_ids):
+                        if not tgt_cid:
+                            continue
+                        t_entry = c_entry if tgt_cid == target_cid else conv_map.setdefault(tgt_cid, dict(default_entry))
+                        t_entry["updated_at"] = ts_iso
+                        prev_sha = t_entry.get("taint_user_input_sha256")
+                        cur_ts = set(t_entry.get("taint_sources") or [])
+                        if (
+                            tgt_cid == conv_id and user_input_sha256 and prev_sha
+                            and prev_sha != user_input_sha256 and not t_entry.get("taint_inherited")
+                        ):
+                            cur_ts = {t for t in cur_ts if t == "INJECTION_DETECTED_IN_RESPONSE"}
+                        cur_ts.add(taint_source)
+                        t_entry["taint_sources"] = sorted(cur_ts)
+                        t_entry["tainted_at"] = ts_iso
+                        if tgt_cid == conv_id:
+                            if user_input_sha256:
+                                t_entry["taint_user_input_sha256"] = user_input_sha256
+                        else:
+                            t_entry["taint_inherited"] = True
+                if propagated_child_taint is not None:
+                    c_entry["propagated_child_taint"] = sorted(set(propagated_child_taint))
+                if runtime_conformance_ran:
+                    c_entry["runtime_conformance"] = True
+                if boundary_denial is not None:
+                    from .root_intent import apply_denial_to_conv_entry
+
+                    apply_denial_to_conv_entry(
+                        c_entry,
+                        root_conv_id=str(boundary_denial.get("root_conv_id") or target_cid),
+                        child_conv_id=str(boundary_denial.get("child_conv_id") or conv_id),
+                        tool_name=str(boundary_denial.get("tool_name") or "unknown"),
+                        target=str(boundary_denial.get("target") or ""),
+                        reason=str(boundary_denial.get("reason") or ""),
+                        gate_id=str(boundary_denial.get("gate_id") or ""),
+                        ts_iso=ts_iso,
+                        threshold=int(boundary_denial.get("threshold") or 3),
+                    )
+                if root_intent_envelope is not None:
+                    c_entry["root_intent_envelope"] = dict(root_intent_envelope)
+                if denial_stop_logged_total is not None:
+                    c_entry["denial_stop_logged_total"] = int(denial_stop_logged_total)
+
+            if rpl_staged:
+                rpl_map = data.setdefault("staged_replies", {})
+                rec_r = rpl_map.get(rpl_staged) if isinstance(rpl_map.get(rpl_staged), dict) else {}
+                if rec_r.get("status") in (None, "STAGED"):
+                    rec_r.setdefault("ts", ts_iso)
+                    rec_r["conv_id"] = conv_id
+                    rec_r["status"] = "STAGED"
+                    if user_input_sha256:
+                        rec_r["user_input_sha256"] = user_input_sha256
+                    rpl_map[rpl_staged] = rec_r
+                prune_staged_replies(rpl_map)
+
+            if external_lookup:
+                ext_list = data.setdefault("external_lookups", [])
+                if not isinstance(ext_list, list):
+                    ext_list = []
+                ext_list.append(external_lookup)
+                data["external_lookups"] = ext_list[-MAX_EXTERNAL_LOOKUPS:]
+
+            if security_incident:
+                sec_list = data.setdefault("security_incidents", [])
+                if not isinstance(sec_list, list):
+                    sec_list = []
+                sec_list.append(security_incident)
+                if len(sec_list) > MAX_SECURITY_INCIDENTS:
+                    unacked = [it for it in sec_list if isinstance(it, dict) and not it.get("acknowledged")]
+                    acked = [it for it in sec_list if not (isinstance(it, dict) and not it.get("acknowledged"))]
+                    keep_acked = max(0, MAX_SECURITY_INCIDENTS - len(unacked))
+                    data["security_incidents"] = unacked[-128:] + (acked[-keep_acked:] if keep_acked else [])
+
+            data["updated_at"] = ts_iso
+
+        update_epistemic_manifest_atomic(manifest_path, _apply_update)
+    except Exception as exc:
+        try:
+            err_p = os.path.join(os.path.dirname(manifest_path), "hook_errors.log")
+            os.makedirs(os.path.dirname(err_p), exist_ok=True)
+            with open(err_p, "a", encoding="utf-8") as ef:
+                ef.write(f"[{ts_iso}] manifest update error: {exc}\n")
+        except OSError:
+            pass
+
+
+def _sync_child_taint_if_changed(
+    m_data: dict[str, Any],
+    manifest_path: str,
+    conv_id: str,
+    active_taint: list[str],
+    *,
+    tz_name: str | None = None,
+) -> None:
+    c_meta = (m_data.get("conv_reads") or {}).get(conv_id) or {}
+    has_key = "propagated_child_taint" in c_meta
+    existing: list[str] | None = (
+        sorted(set(c_meta.get("propagated_child_taint") or ())) if has_key else None
+    )
+    desired = sorted(set(active_taint))
+    if not desired and not has_key and not (c_meta.get("taint_sources") or ()):
+        return
+    if existing != desired:
+        _update_epistemic_manifest(
+            manifest_path=manifest_path,
+            ts_iso=now_local(tz_name).isoformat(timespec="seconds"),
+            conv_id=conv_id,
+            propagated_child_taint=desired,
+        )

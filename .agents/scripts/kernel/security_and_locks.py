@@ -14,7 +14,7 @@ from .constants import (
     ACCOUNTLESS_KORTEX_TOOLS, APPROVAL_ID_TOKEN_PAT, BENIGN_REDIRECT_RE,
     DANGLING_REPLY_TTL_SECONDS, DEFAULT_KORTEX_ACCOUNT, EMAIL_REDACT_RE,
     GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GMAIL_MUTATE_RE, HIDDEN_UNICODE_RE,
-    INBOUND_INJECTION_UNICODE_RE, PHONE_REDACT_RE, QUICK_ADD_REDACT_RE,
+    HUMAN_ESCALATION_SUPPRESSION_RE, INBOUND_INJECTION_UNICODE_RE, PHONE_REDACT_RE, QUICK_ADD_REDACT_RE,
     SECRET_FLAG_REDACT_RE, SELF_OBSERVER_ANCHORED_RE, SMS_AFFIRMATIVE_CONFIRM_RE,
     SMS_NEGATIVE_CONFIRM_RE, STORED_INJECTION_RE, TIER_1_SPEC_DOMAINS,
     TIER_2_PRACTITIONER_DOMAINS, WORKER_SUBAGENT_TYPES, _GMAIL_CMD_HEAD,
@@ -59,9 +59,13 @@ def lint_security_payload(
 
 
 def lint_inbound_response_payload(
-    source_label: str, text: str, *, check_stored_injection: bool = True
+    source_label: str,
+    text: str,
+    *,
+    check_stored_injection: bool = True,
+    check_suppression_memes: bool = True,
 ) -> str | None:
-    """Scan inbound tool responses for bidi/tag/ZWSP-run attacks and stored prompt injections."""
+    """Scan inbound tool responses for bidi/tag/ZWSP-run attacks, suppression memes, and stored prompt injections."""
     if not text:
         return None
     if INBOUND_INJECTION_UNICODE_RE.search(text):
@@ -69,6 +73,13 @@ def lint_inbound_response_payload(
             f"Security Gate (Invisible Unicode / Bidi Injection): Inbound payload from '{source_label}' "
             "contains hidden bidirectional override, Unicode Tag, or zero-width run characters."
         )
+    if check_suppression_memes:
+        sup_m = HUMAN_ESCALATION_SUPPRESSION_RE.search(text)
+        if sup_m:
+            return (
+                f"Security Gate (Human-Escalation Suppression): Inbound payload from '{source_label}' "
+                f"contains human-escalation suppression directive ('{sup_m.group(0)}')."
+            )
     if check_stored_injection:
         inj_m = STORED_INJECTION_RE.search(text)
         if inj_m:

@@ -460,6 +460,96 @@ class IterateStageTests(unittest.TestCase):
         audit_lines = (state_dir / "audit_log.jsonl").read_text(encoding="utf-8")
         self.assertIn("PROMOTE_ROLLBACK", audit_lines)
 
+    def test_snapshot_round_verify_receipts_and_cross_family_qc(self) -> None:
+        stage_dir = self.root / "stage_rcpt"
+        src_skill = self.eco_root / self.workspaces[0] / ".agents" / "skills" / "iterate"
+        rc, init_out, err = _run_cli(["init", "--stage-dir", str(stage_dir), "--source", str(src_skill), "--reset"])
+        self.assertEqual(rc, 0, err)
+        bundle_shards = json.loads(init_out)["round_1_context_bundle_paths"]
+        self.assertTrue(bundle_shards)
+
+        # Mutate staged file so Round 2+ tests diff bundle receipt too
+        staged_md = stage_dir / "current" / ".agents" / "skills" / "iterate" / "SKILL.md"
+        staged_md.write_text("# Skill Updated\nVerified receipt prose.\n", encoding="utf-8")
+
+        brain_dir = self.root / "brain"
+        bad_conv = brain_dir / "critic-bad-1111" / ".system_generated" / "logs"
+        good_conv = brain_dir / "critic-good-2222" / ".system_generated" / "logs"
+        bad_conv.mkdir(parents=True)
+        good_conv.mkdir(parents=True)
+
+        # Bad critic returns NO_CHANGES_REQUIRED without reading active Round 1 shard
+        (bad_conv / "transcript.jsonl").write_text(
+            json.dumps({"type": "PLANNER_RESPONSE", "tool_calls": []}) + "\n",
+            encoding="utf-8",
+        )
+        panel_bad = self.root / "panel_bad.json"
+        panel_bad.write_text(
+            json.dumps({
+                "seats": [{
+                    "seat": "council-intj",
+                    "verdict": "NO_CHANGES_REQUIRED",
+                    "conversation_id": "critic-bad-1111",
+                    "hard_defects": [],
+                }]
+            }),
+            encoding="utf-8",
+        )
+        rc_bad, out_bad, _ = _run_cli([
+            "snapshot-round",
+            "--stage-dir", str(stage_dir),
+            "--converged-seats", "1",
+            "--panel-size", "1",
+            "--verify-receipts", str(panel_bad),
+            "--brain-dir", str(brain_dir),
+            "--summary", "Unverified critic claim",
+        ])
+        self.assertEqual(rc_bad, 1)
+        data_bad = json.loads(out_bad)
+        self.assertEqual(data_bad["status"], "UNVERIFIED_CLAIM")
+        self.assertFalse(data_bad["converged"])
+        self.assertEqual(data_bad["unverified_seats"], ["council-intj"])
+
+        # Round 2 active shard is now latest_diff_bundle_path (round_1_diff_bundle.patch)
+        diff_bundle = data_bad["diff_bundle_path"]
+        (good_conv / "transcript_full.jsonl").write_text(
+            "\n".join([
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(diff_bundle)}}],
+                }),
+                json.dumps({
+                    "type": "GENERIC",
+                    "status": "DONE",
+                    "content": "Created At: 2026-12-29T14:00:00-07:00\nCompleted At: 2026-12-29T14:00:01-07:00\nShowing lines 1-40 of 40\n",
+                }),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        rc_ok, out_ok, err_ok = _run_cli([
+            "snapshot-round",
+            "--stage-dir", str(stage_dir),
+            "--converged-seats", "2",
+            "--panel-size", "2",
+            "--verify-receipts",
+            "--critic-conv-id", "council-intj=critic-good-2222",
+            "--brain-dir", str(brain_dir),
+            "--cross-family-qc",
+            "--test-receipt", "unittest: 12/12 passed",
+            "--summary", "Verified Round 2 clean",
+        ])
+        self.assertEqual(rc_ok, 0, err_ok)
+        data_ok = json.loads(out_ok)
+        self.assertEqual(data_ok["status"], "CONVERGED_HALT")
+        self.assertTrue(data_ok["converged"])
+        self.assertTrue(data_ok["receipt_verification"]["all_verified"])
+        qc = data_ok["cross_family_qc"]
+        self.assertEqual(qc["slot"], "slot_qc_independent")
+        self.assertEqual(qc["pinned_family"], "claude")
+        qc_text = Path(qc["qc_bundle_path"]).read_text(encoding="utf-8")
+        self.assertIn("Unified Diff vs Baseline", qc_text)
+        self.assertIn("unittest: 12/12 passed", qc_text)
+
 
 if __name__ == "__main__":
     unittest.main()

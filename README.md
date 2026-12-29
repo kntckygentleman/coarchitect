@@ -21,7 +21,7 @@ Co-Architect enforces operational boundaries in local Python code before an assi
 
 1. Layer 1 (Python Hook Kernel, `<35 ms`): Isolates `.env`, `.mcp.json`, and SSH keys, firewalls shell commands, enforces `OCC` read locks, quarantines tainted turns, blocks weak or eroded test edits, and filters prose slop inside `.agents/scripts/core_hooks.py` and `.agents/scripts/kernel/`.
 2. Layer 2 (Token Economics): Condenses raw logs and messages in disposable `slot_0_mechanical` workers (defaulting to `gemini-helium-low` with Hydrogen and Haiku fallbacks) before escalating coding (`slot_1_workhorse`, `slot_2_engineer`) or high-risk audits (`slot_3_architect`).
-3. Layer 3 (Cross-IDE Portability & Storage): Shares one hook engine across Antigravity (with `PreInvocation` JIT hydration, opt-in passive `VOICE_LINT` auditing, and one-shot unverified code-edit `Stop` checks), Claude Code (`exit 2`), Cursor, Codex, and local Git `pre-commit` hooks, paired with selectable `local`, `obsidian`, `notion`, `gdrive`, `sql`, `notebooklm`, or `custom` canonical storage.
+3. Layer 3 (Cross-IDE Portability & Storage): Shares one hook engine across Antigravity (with `PreInvocation` JIT hydration, opt-in passive `VOICE_LINT` auditing, and one-shot unverified code-edit `Stop` checks), Claude Code (`exit 2`), Cursor, Codex, and local Git `pre-commit` hooks, paired with selectable `local` (default), `obsidian`, `notion`, `gdrive`, `sql`, `custom`, or optional legacy `notebooklm` canonical storage.
 4. Layer 4 (Anti-Sycophancy Calibration): Keeps optional persona calibration (`--calibrate`) and seven blind `/council` review lenses cleanly subordinate to Layers 1 through 3.
 
 ## Five-Minute Quickstart
@@ -34,7 +34,7 @@ cd coarchitect
 python3 bootstrap.py build --platform antigravity --ssot local --install-git-hook
 ```
 
-Swap `--platform` (`--ide` alias) to `claude`, `cursor`, `codex`, or `all`. Swap `--ssot` (`git_plus_files` / `local_only` map to `local`; `notebooklm_vault` maps to `notebooklm`) for your preferred master document backend. Passing `--calibrate` is optional.
+Swap `--platform` (`--ide` alias) to `claude`, `cursor`, `codex`, or `all`. Swap `--ssot` (`git_plus_files` / `local_only` map to `local`; `notebooklm_vault` remains optional) for your preferred master document backend. Passing `--calibrate` is optional. Use `hypothesis-fanout` for parallel 3-to-5-variant benchmarks and `audit_log.py friction --anomalies` for zero-token Stage 0 anomaly prechecks.
 
 ## Executive Reference Blueprints
 
@@ -59,6 +59,7 @@ python3 .agents/scripts/audit_log.py anti-wirehead --mutate --check
 python3 .agents/scripts/audit_log.py mcp-pins --check
 python3 .agents/scripts/audit_log.py index
 python3 .agents/scripts/audit_log.py friction --days 7
+python3 .agents/scripts/audit_log.py friction --anomalies --days 7 --format json
 python3 .agents/scripts/audit_log.py cockpit --format html --out scratch/cockpit.html
 python3 .agents/scripts/audit_log.py verify
 ```

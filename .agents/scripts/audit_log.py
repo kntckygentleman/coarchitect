@@ -40,7 +40,9 @@ from audit.epistemic_and_tokens import (  # noqa: E402, F401
 from audit.friction_miner import (  # noqa: E402, F401
     cmd_friction,
     collect_friction_report,
+    render_anomaly_markdown,
     render_friction_markdown,
+    scan_transcript_anomalies,
 )
 from audit.fts_index import (  # noqa: E402, F401
     build_or_update_fts_index,
@@ -116,8 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
     s_srch.add_argument("--limit", type=int, default=10)
     s_srch.add_argument("--format", choices=("markdown", "json"), default="markdown")
 
-    s_fr = sub.add_parser("friction", help="Mine top PreToolUse blocks, errors, Stop vetoes, and voice lint", allow_abbrev=False)
+    s_fr = sub.add_parser("friction", help="Mine top PreToolUse blocks, errors, Stop vetoes, voice lint, or Stage 0 anomalies", allow_abbrev=False)
     s_fr.add_argument("--days", type=int, default=7)
+    s_fr.add_argument("--anomalies", action="store_true", help="Run Stage 0 pure-Python anomaly precheck and emit Doorbell incident cards")
+    s_fr.add_argument("--denial-threshold", type=int, default=3, help="Root-tree boundary denial threshold for --anomalies")
+    s_fr.add_argument("--hook-threshold", type=int, default=3, help="Recurring hook friction threshold for --anomalies")
     s_fr.add_argument("--format", choices=("markdown", "json"), default="markdown")
 
     s_ck = sub.add_parser("cockpit", help="Render standalone XSS-escaped HTML workspace cockpit", allow_abbrev=False)

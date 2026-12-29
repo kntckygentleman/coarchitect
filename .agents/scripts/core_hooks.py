@@ -19,7 +19,7 @@ if _CORE_SCRIPTS_DIR not in sys.path:
 from kernel.audit_chain import (  # noqa: E402, F401
     _atomic_stamp_state_cache_date, _load_epistemic_manifest, _pop_pre_hash,
     _quarantine_corrupt_tail, _read_and_heal_tail_hash, _read_tail_hash_from_file,
-    _record_pre_hash, append_locked_audit_entry, compute_entry_hash,
+    _record_pre_hash, _update_epistemic_manifest, append_locked_audit_entry, compute_entry_hash,
     prune_inactive_conv_reads, prune_staged_replies, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
 from kernel.cli import dispatch_hook_cli  # noqa: E402, F401
@@ -33,7 +33,7 @@ from kernel.constants import (  # noqa: E402, F401
     EMAIL_REDACT_RE, EPISTEMIC_CLEAR_CMD_RE, EPISTEMIC_CLEAR_FLAG_RE, EXFIL_AND_SLOPSQUAT_CMD_RE, EXOGENOUS_LOOKUP_TOOLS,
     FENCE_BLOCK_RE, GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GENESIS_HASH, GMAIL_MUTATE_RE,
     GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE, HIDDEN_UNICODE_RE, HOST_CONFIG_LOCKED_REL_PATHS,
-    INBOUND_INJECTION_UNICODE_RE, ISO_DATETIME_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS, KORTEX_OCC_TOOLS,
+    HUMAN_ESCALATION_SUPPRESSION_RE, INBOUND_INJECTION_UNICODE_RE, ISO_DATETIME_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS, KORTEX_OCC_TOOLS,
     KORTEX_UUID_LABELS, LOCAL_TZ_NAME, MAX_AUDIT_LOG_BYTES, MAX_BAK_SEGMENTS, MAX_EXTERNAL_LOOKUPS,
     MAX_SECURITY_INCIDENTS, MD_FENCE_BLOCK_RE, MD_INLINE_CODE_RE, MECHANICAL_CHECK_ROLE_RE,
     MECHANICAL_CHECK_TAG_RE, OPERATOR_INHERIT_AUTH_RE, PHONE_REDACT_RE, PSEUDO_WEIGHT_RE,
@@ -83,7 +83,6 @@ def _lazy_fn(mod_name: str, fn_name: str) -> Callable[..., Any]:
 
 
 _inspect_response_for_injection = _lazy_fn("kernel.post_tool", "_inspect_response_for_injection")
-_update_epistemic_manifest = _lazy_fn("kernel.post_tool", "_update_epistemic_manifest")
 handle_post_tool_use = _lazy_fn("kernel.post_tool", "handle_post_tool_use")
 check_session_start_anomalies = _lazy_fn("kernel.session_and_stop", "check_session_start_anomalies")
 audit_state_files = _lazy_fn("kernel.session_and_stop", "audit_state_files")

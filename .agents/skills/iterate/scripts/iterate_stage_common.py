@@ -28,7 +28,7 @@ for _cand_scripts in reversed((
             sys.path.remove(_cand_str)
         sys.path.insert(0, _cand_str)
 
-import provenance_gate  # noqa: E402
+import provenance_gate  # noqa: E402, F401
 
 try:
     from core_hooks import (  # noqa: E402
@@ -52,7 +52,13 @@ except ImportError:
             r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
         )
 
-        def lint_markdown_slop(target_path: str, text: str) -> str | None:
+        def lint_markdown_slop(
+            target_path: str,
+            text: str,
+            *,
+            exempt_tokens: set[str] | frozenset[str] | None = None,
+        ) -> str | None:
+            del exempt_tokens
             if not target_path.lower().endswith(".md") or os.path.basename(target_path) == "human-voice.md":
                 return None
             if "\u2014" in text or "\u2013" in text:

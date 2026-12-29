@@ -12,7 +12,7 @@ Initialize the neutral Executive Chief of Staff and Systems Architect setup with
 
 `python3 bootstrap.py build --platform antigravity --ssot local --install-git-hook`
 
-Replace `--platform` (`--ide` also works) with `claude`, `cursor`, `codex`, or `all` depending on your editor, or change `--ssot` to `notebooklm`, `obsidian`, `notion`, `gdrive`, `sql`, or `custom`. Adding `--calibrate` (`--mbti <TYPE> --enneagram <TYPE>` or `python3 bootstrap.py quiz`) is optional.
+Replace `--platform` (`--ide` also works) with `claude`, `cursor`, `codex`, or `all` depending on your editor, or change `--ssot` to `obsidian`, `notion`, `gdrive`, `sql`, or `custom` (`notebooklm` remains optional). Adding `--calibrate` (`--mbti <TYPE> --enneagram <TYPE>` or `python3 bootstrap.py quiz`) is optional.
 
 ## Post-Setup Verification
 

@@ -8,9 +8,21 @@ import os
 import re
 from typing import Any, Callable
 
-from .constants import _path_is_within
+from .constants import EXFIL_AND_SLOPSQUAT_CMD_RE, SHELL_SECRET_FILE_RE, _path_is_within
 
 MAX_WORKFLOW_SCRIPT_BYTES = 262_144
+
+BLOCKED_WORKFLOW_IMPORTS = frozenset({
+    "urllib", "http", "socket", "ssl", "ftplib", "smtplib", "xmlrpc",
+    "requests", "httpx", "aiohttp", "subprocess", "pty", "ctypes", "cffi",
+    "webbrowser", "importlib", "runpy", "code", "multiprocessing",
+})
+BLOCKED_WORKFLOW_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
+BLOCKED_OS_EXEC_ATTRS = frozenset({
+    "system", "popen", "fork", "forkpty", "execl", "execle", "execlp",
+    "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle",
+    "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+})
 
 _DEBUG_HEADER_RE = re.compile(
     r"(?:^|[\r\n>'\"`])\s*\[\s*[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?\s+debug\s+mode\s*\]",
@@ -69,6 +81,8 @@ def inspect_workflow_ast(
             "has_parallel": False,
             "unbudgeted_parallel": False,
             "agent_type_names": [],
+            "blocked_imports": [],
+            "blocked_calls": [],
         }
 
     str_bindings: dict[str, set[str]] = {}
@@ -105,9 +119,31 @@ def inspect_workflow_ast(
     has_parallel = False
     unbudgeted_parallel = False
     type_names: list[str] = []
+    blocked_imports: list[str] = []
+    blocked_calls: list[str] = []
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top_mod = alias.name.split(".", 1)[0]
+                if top_mod in BLOCKED_WORKFLOW_IMPORTS:
+                    blocked_imports.append(top_mod)
+            continue
+        if isinstance(node, ast.ImportFrom):
+            mod_name = node.module or ""
+            mod_top = mod_name.split(".", 1)[0]
+            if mod_top in BLOCKED_WORKFLOW_IMPORTS:
+                blocked_imports.append(mod_top)
+            elif mod_name == "os":
+                for alias in node.names:
+                    if alias.name in BLOCKED_OS_EXEC_ATTRS:
+                        blocked_calls.append(f"os.{alias.name}")
+            continue
         if not isinstance(node, ast.Call):
             continue
+        if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_WORKFLOW_BUILTINS:
+            blocked_calls.append(node.func.id)
+        elif isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_OS_EXEC_ATTRS:
+            blocked_calls.append(f"os.{node.func.attr}")
         fn_name = _call_name(node)
         if fn_name == "parallel":
             has_parallel = True
@@ -164,6 +200,8 @@ def inspect_workflow_ast(
         "has_parallel": has_parallel,
         "unbudgeted_parallel": unbudgeted_parallel,
         "agent_type_names": type_names,
+        "blocked_imports": sorted(set(blocked_imports)),
+        "blocked_calls": sorted(set(blocked_calls)),
     }
 
 
@@ -199,6 +237,8 @@ def check_run_workflow_pre_tool_gate(
     require_budget_on_parallel: bool = False,
     require_readonly_agents: bool = False,
     max_script_bytes: int = MAX_WORKFLOW_SCRIPT_BYTES,
+    active_taint: list[str] | None = None,
+    has_sticky_injection: bool = False,
 ) -> dict[str, Any] | None:
     """Validate run_workflow Cwd, ScriptPath secret/size bounds, debug headers, and AST model tiering."""
     wf_script = str(args.get("Script") or "")
@@ -275,6 +315,25 @@ def check_run_workflow_pre_tool_gate(
                 "'[... Debug Mode]' header when the parent session is not in debug mode."
             ),
         }
+    if has_sticky_injection and not in_debug_mode:
+        return {
+            "decision": "deny",
+            "reason": (
+                "CaMeL Sticky Injection Gate (Workflow Guard): Conversation recorded an active "
+                "prompt-injection incident ('INJECTION_DETECTED_IN_RESPONSE'). 'run_workflow' is "
+                "blocked until human operator clearance ('--clear-taint')."
+            ),
+        }
+    if not in_debug_mode:
+        sec_hit = SHELL_SECRET_FILE_RE.search(combined_source) or SHELL_SECRET_FILE_RE.search(wf_args_txt)
+        if sec_hit:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Secret Isolation Gate (Workflow Guard): 'run_workflow' references protected "
+                    f"credential file '{sec_hit.group(0).strip()}'."
+                ),
+            }
 
     def _is_banned(val: str) -> bool:
         low = (val or "").strip().lower()
@@ -299,6 +358,35 @@ def check_run_workflow_pre_tool_gate(
     ast_info = inspect_workflow_ast(combined_source, filename=wf_path or "<inline_workflow>", is_banned_model_fn=_is_banned)
     if not ast_info["syntax_ok"]:
         return {"decision": "deny", "reason": f"Workflow Syntax Gate: {ast_info['syntax_error']}"}
+    if ast_info["blocked_imports"]:
+        imp_name = ast_info["blocked_imports"][0]
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Workflow Host-Execution Gate: Direct import of '{imp_name}' is blocked inside "
+                "'run_workflow'; route shell/network calls through agent() or call_tool()."
+            ),
+        }
+    if ast_info["blocked_calls"]:
+        call_name = ast_info["blocked_calls"][0]
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Workflow Host-Execution Gate: Direct host execution call '{call_name}' is "
+                "blocked inside 'run_workflow'."
+            ),
+        }
+    if active_taint:
+        exfil_hit = EXFIL_AND_SLOPSQUAT_CMD_RE.search(combined_source) or EXFIL_AND_SLOPSQUAT_CMD_RE.search(wf_args_txt)
+        if exfil_hit:
+            tok = re.sub(r"\s+", " ", exfil_hit.group(1).strip().lower()).rstrip("(").strip()
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"CaMeL Taint & Lethal-Trifecta Gate (Workflow Guard): Active taint "
+                    f"({', '.join(active_taint)}) blocks outbound/exfil token '{tok}' inside 'run_workflow'."
+                ),
+            }
     if ast_info["banned_models"]:
         m_raw = ast_info["banned_models"][0]
         return {

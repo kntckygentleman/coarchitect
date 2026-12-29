@@ -15,10 +15,11 @@
 - [state/model_registry.json](state/model_registry.json): Slot-based model defaults (`gemini-helium-low` and `gemini-helium-high` 1M with `fallback_api_model: "gemini-4-hydrogen"` plus cross-IDE aliases).
 - [.agents/scripts/anti_wirehead.py](.agents/scripts/anti_wirehead.py): AST test linter, monotonic assertion ratchet, production backdoor scanner, and sandboxed mutation auditor backed by `.agents/scripts/wirehead/`.
 - [.agents/scripts/provenance_gate.py](.agents/scripts/provenance_gate.py): Canonical SHA-256 tree attestation and atomic CAS promotion with rollback.
-- [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, FTS5 `index`/`search`, `friction` miner, XSS-escaped HTML `cockpit`, `mcp-pins` SHA-256 verification, 800-line ceiling, and harness auditor backed by `.agents/scripts/audit/`.
+- [.agents/scripts/audit_log.py](.agents/scripts/audit_log.py): Tamper-evident SHA-256 hash-chained receipt log, FTS5 `index`/`search`, `friction` miner and Stage 0 `--anomalies` precheck, Doorbell receipts, native transcript receipt verification, XSS-escaped HTML `cockpit`, `mcp-pins` SHA-256 verification, 800-line ceiling, and harness auditor backed by `.agents/scripts/audit/`.
 - [.agents/skills/outbound-comms-gate/SKILL.md](.agents/skills/outbound-comms-gate/SKILL.md): Provider-agnostic inbox triage and two-step `RPL-xxxxxx` outbound confirmation gate.
 - [engine/reference_gates.py](engine/reference_gates.py): Executable quant slippage, out-of-sample split, brand compartment, and recency gates.
-- [.agents/skills/iterate/SKILL.md](.agents/skills/iterate/SKILL.md): Clean-room sandbox iteration workflow and `run_workflow` orchestrator (`scripts/iterate_panel_workflow.py`).
+- [.agents/skills/iterate/SKILL.md](.agents/skills/iterate/SKILL.md): Clean-room sandbox iteration workflow with transcript receipt verification, `--cross-family-qc`, and `run_workflow` orchestrator (`scripts/iterate_panel_workflow.py`).
+- [.agents/skills/hypothesis-fanout/SKILL.md](.agents/skills/hypothesis-fanout/SKILL.md): Parallel 3-to-5-variant tournament orchestrator with Root-Intent Pinning, Doorbell receipts, and blind judge verification (`scripts/fanout_workflow.py`, `scripts/verify_fanout_run.py`).
 - [.agents/skills/council/SKILL.md](.agents/skills/council/SKILL.md): Seven-seat anonymized blind review panel and `run_workflow` orchestrator (`scripts/council_workflow.py`).
 
 ## Executive Blueprints

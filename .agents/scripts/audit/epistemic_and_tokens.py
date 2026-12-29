@@ -45,6 +45,9 @@ def cmd_epistemic(args: argparse.Namespace) -> int:
                     for inc in data.get("security_incidents") or []:
                         if isinstance(inc, dict):
                             inc["acknowledged"] = True
+                    for c_rec in (data.get("conv_reads") or {}).values():
+                        if isinstance(c_rec, dict) and c_rec.get("denial_flagged") and not c_rec.get("denial_acknowledged"):
+                            c_rec["denial_acknowledged"] = True
                 if args.drop_reply:
                     r_map = data.get("staged_replies") or {}
                     tgt = str(args.drop_reply).strip().upper()

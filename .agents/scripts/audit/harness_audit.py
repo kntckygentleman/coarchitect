@@ -32,6 +32,9 @@ REQUIRED_KERNEL_FILES: tuple[str, ...] = (
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/pre_tool.py",
+    ".agents/scripts/kernel/workflow_guard.py",
+    ".agents/scripts/kernel/lease_keeper.py",
+    ".agents/scripts/kernel/root_intent.py",
     ".agents/scripts/kernel/post_tool.py",
     ".agents/scripts/kernel/pre_invocation.py",
     ".agents/scripts/kernel/session_and_stop.py",
@@ -57,9 +60,13 @@ REQUIRED_KERNEL_FILES: tuple[str, ...] = (
     ".agents/scripts/audit/friction_miner.py",
     ".agents/scripts/audit/cockpit_html.py",
     ".agents/scripts/audit/mcp_pins.py",
+    ".agents/scripts/audit/doorbell.py",
+    ".agents/scripts/audit/verifier_receipts.py",
     ".agents/scripts/audit/harness_audit.py",
     ".agents/skills/council/scripts/council_workflow.py",
     ".agents/skills/iterate/scripts/iterate_panel_workflow.py",
+    ".agents/skills/hypothesis-fanout/scripts/fanout_workflow.py",
+    ".agents/skills/hypothesis-fanout/scripts/verify_fanout_run.py",
 )
 
 

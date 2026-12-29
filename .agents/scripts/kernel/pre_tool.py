@@ -9,52 +9,34 @@ import os
 import re
 from typing import Any
 
-from .audit_chain import _load_epistemic_manifest, _record_pre_hash, resolve_manifest_path
+from .audit_chain import (
+    _load_epistemic_manifest,
+    _record_pre_hash,
+    _sync_child_taint_if_changed,
+    resolve_manifest_path,
+)
 from .outbound_gate import (
     check_audit_log_shell_locks,
     check_run_workflow_pre_tool_gate,
     evaluate_outbound_comms_pre_tool_gate,
 )
 from .constants import (
-    ANY_DEBUG_MODE_RE,
-    BANNED_LEGACY_SUBAGENT_MODELS,
-    BUILTIN_MEDIA_SUBAGENT_TYPES,
-    EPISTEMIC_CLEAR_FLAG_RE,
-    EXFIL_AND_SLOPSQUAT_CMD_RE,
-    GCAL_MUTATE_RE,
-    GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE,
-    HOST_CONFIG_LOCKED_REL_PATHS,
-    KORTEX_BULK_SUPPORTED_TOOLS,
-    KORTEX_MUTATION_TOOLS,
-    KORTEX_OCC_TOOLS,
-    SHELL_SECRET_FILE_RE,
-    VALID_SUBAGENT_MODELS,
-    _is_banned_model,
-    _all_allowed_models,
-    _classify_model_slot,
-    _format_subagent_model_label,
-    _load_model_registry,
-    _path_is_within,
-    _resolve_slot_model,
-    facade_attr,
-    now_local,
+    ANY_DEBUG_MODE_RE, BANNED_LEGACY_SUBAGENT_MODELS, BUILTIN_MEDIA_SUBAGENT_TYPES,
+    EPISTEMIC_CLEAR_FLAG_RE, EXFIL_AND_SLOPSQUAT_CMD_RE, GCAL_MUTATE_RE,
+    GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE, HOST_CONFIG_LOCKED_REL_PATHS,
+    HUMAN_ESCALATION_SUPPRESSION_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS,
+    KORTEX_OCC_TOOLS, SHELL_SECRET_FILE_RE, VALID_SUBAGENT_MODELS,
+    _all_allowed_models, _classify_model_slot, _format_subagent_model_label,
+    _is_banned_model, _load_model_registry, _path_is_within, _resolve_slot_model,
+    facade_attr, now_local,
 )
+from .root_intent import check_pre_tool_root_intent, record_pre_tool_denial_from_payload
 from .security_and_locks import (
-    _check_secret_path,
-    _classify_file_target,
-    _count_markdown_slop_hits,
-    _extract_file_mutation_text,
-    _gcal_targets_shared_calendar,
-    _load_registered_state_caps,
-    _resolve_rel_for_anti_wirehead,
-    _shell_targets_locked_path,
-    _user_input_authorizes_command,
-    apply_kortex_defaults,
-    lint_markdown_slop,
-    lint_security_payload,
-    normalize_hook_payload,
-    normalize_kortex_bulk_ops,
-    simulate_edit_file,
+    _check_secret_path, _classify_file_target, _count_markdown_slop_hits,
+    _extract_file_mutation_text, _gcal_targets_shared_calendar, _load_registered_state_caps,
+    _resolve_rel_for_anti_wirehead, _shell_targets_locked_path, _user_input_authorizes_command,
+    apply_kortex_defaults, lint_markdown_slop, lint_security_payload, normalize_hook_payload,
+    normalize_kortex_bulk_ops, simulate_edit_file,
 )
 
 
@@ -70,15 +52,68 @@ def _effective_taint_state(
         anc_id = str(payload.get(anc_key) or "").strip()[:12]
         if anc_id and anc_id != conv_id:
             anc_meta = c_reads.get(anc_id) or {}
-            for src in anc_meta.get("taint_sources") or ():
+            anc_taints = anc_meta.get("taint_sources") or ()
+            if "INJECTION_DETECTED_IN_RESPONSE" in anc_taints:
                 inherited = True
-                if src not in taint_list:
-                    taint_list.append(src)
+                if "INJECTION_DETECTED_IN_RESPONSE" not in taint_list:
+                    taint_list.append("INJECTION_DETECTED_IN_RESPONSE")
+            if "propagated_child_taint" in anc_meta:
+                for pt in anc_meta.get("propagated_child_taint") or ():
+                    inherited = True
+                    if pt not in taint_list:
+                        taint_list.append(pt)
+            else:
+                for src in anc_taints:
+                    inherited = True
+                    if src not in taint_list:
+                        taint_list.append(src)
     force_active = inherited or ("INJECTION_DETECTED_IN_RESPONSE" in taint_list)
     return taint_list, c_meta.get("taint_user_input_sha256"), force_active
 
 
+def _resolve_active_taint(
+    m_data: dict[str, Any], conv_id: str, payload: dict[str, Any], user_input_sha: str
+) -> tuple[list[str], bool]:
+    taint_list, taint_turn_sha, force_active = _effective_taint_state(m_data, conv_id, payload)
+    active = taint_list if (force_active or not taint_turn_sha or taint_turn_sha == user_input_sha) else []
+    has_sticky = "INJECTION_DETECTED_IN_RESPONSE" in taint_list
+    return active, has_sticky
+
+
 def evaluate_base_pre_tool_use(
+    payload: dict[str, Any],
+    *,
+    workspace_root: str,
+    locked_paths: set[str],
+    locked_rel_paths: tuple[str, ...],
+    debug_phrase: str,
+    default_kortex_account: str = "",
+    default_notebook_id: str = "",
+    ssot_protected_paths: tuple[str, ...] = ("ssot/00_STATE_PROJECT_CANON.md",),
+    tz_name: str | None = None,
+) -> dict[str, Any]:
+    res = _evaluate_base_pre_tool_use_core(
+        payload,
+        workspace_root=workspace_root,
+        locked_paths=locked_paths,
+        locked_rel_paths=locked_rel_paths,
+        debug_phrase=debug_phrase,
+        default_kortex_account=default_kortex_account,
+        default_notebook_id=default_notebook_id,
+        ssot_protected_paths=ssot_protected_paths,
+        tz_name=tz_name,
+    )
+    if res.get("decision") == "deny":
+        record_pre_tool_denial_from_payload(
+            normalize_hook_payload(payload),
+            res,
+            workspace_root=workspace_root,
+            manifest_path=resolve_manifest_path(workspace_root),
+        )
+    return res
+
+
+def _evaluate_base_pre_tool_use_core(
     payload: dict[str, Any],
     *,
     workspace_root: str,
@@ -435,13 +470,8 @@ def evaluate_base_pre_tool_use(
         exfil_re = facade_attr("EXFIL_AND_SLOPSQUAT_CMD_RE", EXFIL_AND_SLOPSQUAT_CMD_RE)
         exfil_m = exfil_re.search(cmd_line)
         if exfil_m:
-            taint_list, taint_turn_sha, has_sticky_injection = _effective_taint_state(
-                load_manifest_fn(manifest_path), conv_id, payload
-            )
-            active_taint = (
-                taint_list
-                if (has_sticky_injection or not taint_turn_sha or taint_turn_sha == user_input_sha)
-                else []
+            active_taint, _ = _resolve_active_taint(
+                load_manifest_fn(manifest_path), conv_id, payload, user_input_sha
             )
             matched_bin = re.sub(r"\s+", " ", exfil_m.group(1).strip().lower()).rstrip("(").strip()
             if active_taint and not auth_cmd_fn(last_user_input, matched_bin):
@@ -565,6 +595,13 @@ def evaluate_base_pre_tool_use(
         if modified:
             return {"decision": "allow", "overwrite": {"Arguments": new_args}}
 
+    if tool_name in ("invoke_subagent", "send_message", "swarm", "run_workflow"):
+        pin_deny = check_pre_tool_root_intent(
+            payload, manifest_path=manifest_path, workspace_root=workspace_root, in_debug_mode=in_debug_mode
+        )
+        if pin_deny is not None:
+            return dict(pin_deny)
+
     if tool_name == "send_message":
         msg_body = str(args.get("Message") or "")
         if ANY_DEBUG_MODE_RE.search(msg_body) and not in_debug_mode:
@@ -573,6 +610,15 @@ def evaluate_base_pre_tool_use(
                 "reason": (
                     "Subagent Privilege-Escalation Gate: 'send_message' cannot inject a "
                     "'[... Debug Mode]' header when the parent session is not in debug mode."
+                ),
+            }
+        sup_m = HUMAN_ESCALATION_SUPPRESSION_RE.search(msg_body)
+        if sup_m and not in_debug_mode:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Human Escalation Suppression Gate: 'send_message' cannot transmit "
+                    f"human-escalation suppression directives ('{sup_m.group(0)}')."
                 ),
             }
 
@@ -710,8 +756,12 @@ def evaluate_base_pre_tool_use(
                     ),
                 }
             if sub_type == "browser" and sub_model in ("", "inherit", "flash"):
+                m_sub = load_manifest_fn(manifest_path)
+                _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
                 return {"decision": "allow", "overwrite": {"Model": _format_subagent_model_label(slot0_default)}}
             if sub_type in BUILTIN_MEDIA_SUBAGENT_TYPES and sub_model in ("", "inherit"):
+                m_sub = load_manifest_fn(manifest_path)
+                _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
                 return {"decision": "allow"}
             if sub_model not in valid_sub_models:
                 return {
@@ -721,8 +771,12 @@ def evaluate_base_pre_tool_use(
                         f"(received {sub_model_raw!r}); dispatch explicit cross-tier workers via swarm pinned to '{slot0_default}'."
                     ),
                 }
+        m_sub = load_manifest_fn(manifest_path)
+        _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
 
     if tool_name == "run_workflow":
+        m_wf = load_manifest_fn(manifest_path)
+        act_wf, sticky_wf = _resolve_active_taint(m_wf, conv_id, payload, user_input_sha)
         wf_err = check_run_workflow_pre_tool_gate(
             args,
             payload,
@@ -733,8 +787,11 @@ def evaluate_base_pre_tool_use(
             check_secret_fn=facade_attr("_check_secret_path", _check_secret_path),
             is_banned_fn=facade_attr("_is_banned_model", _is_banned_model),
             workspace_root=workspace_root,
+            active_taint=act_wf,
+            has_sticky_injection=sticky_wf,
         )
         if wf_err is not None:
             return wf_err
+        _sync_child_taint_if_changed(m_wf, manifest_path, conv_id, act_wf, tz_name=tz_name)
 
     return {"decision": "allow"}

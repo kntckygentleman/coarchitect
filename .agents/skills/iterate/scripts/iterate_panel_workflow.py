@@ -190,9 +190,11 @@ async def run_iterate_panel_workflow(
     partial_by_seat: dict[str, dict[str, Any]] = {}
 
     async def _run_critic(seat_id: str) -> dict[str, Any]:
+        handle: Any = None
         try:
             prompt = build_critic_prompt(panels_map[seat_id], case_brief, bundle_paths, round_num=round_num)
-            res = await agent_fn(prompt, schema=ITERATE_OUTPUT_SCHEMA, role=seat_id)
+            handle = agent_fn(prompt, schema=ITERATE_OUTPUT_SCHEMA, role=seat_id)
+            res = await handle
             if isinstance(res, dict):
                 out = dict(res)
                 out["seat_error"] = False
@@ -205,6 +207,9 @@ async def run_iterate_panel_workflow(
                     "seat_error": True,
                 }
             out["seat"] = seat_id
+            conv_id = getattr(handle, "conversation_id", None)
+            if conv_id:
+                out["conversation_id"] = str(conv_id)
             partial_by_seat[seat_id] = out
             return out
         except asyncio.CancelledError:
@@ -220,6 +225,9 @@ async def run_iterate_panel_workflow(
                 "non_blocking_notes": ["SEAT_EXECUTION_ERROR_ISOLATED"],
                 "seat_error": True,
             }
+            conv_id = getattr(handle, "conversation_id", None) if handle is not None else None
+            if conv_id:
+                err_rec["conversation_id"] = str(conv_id)
             partial_by_seat[seat_id] = err_rec
             return err_rec
 

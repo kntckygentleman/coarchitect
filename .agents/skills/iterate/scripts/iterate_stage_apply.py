@@ -84,12 +84,12 @@ def _resolve_apply_destination(
         ws_rel = entry.get("workspace_rel")
         ws_root_str = entry.get("workspace_root")
         if ws_root_str:
-            ws_r = Path(os.path.abspath(ws_root_str)).resolve()
-            ws_roots[ws_r.name] = ws_r
+            ws_r_found = Path(os.path.abspath(ws_root_str)).resolve()
+            ws_roots[ws_r_found.name] = ws_r_found
         if ws_rel is None:
-            ws_r, ws_rel = _detect_workspace_anchor(src_p, eco_root)
-            if ws_r is not None:
-                ws_roots[ws_r.name] = ws_r
+            ws_r_det, ws_rel = _detect_workspace_anchor(src_p, eco_root)
+            if ws_r_det is not None:
+                ws_roots[ws_r_det.name] = ws_r_det
         if s_rel == ".":
             root_source = src_p
             root_ws_rel = ws_rel
@@ -355,7 +355,7 @@ def cmd_apply(args: argparse.Namespace) -> None:
                 else:
                     expected_baseline_hashes[d_abs] = None
 
-    files_to_delete: list[Path] = []
+    files_to_delete: list[Path | str] = []
     removed: list[str] = []
     seen_removed: set[Path] = set()
     for rel in deleted_rels:

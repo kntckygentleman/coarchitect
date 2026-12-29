@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from .audit_chain import _load_epistemic_manifest, append_locked_audit_entry, resolve_manifest_path
+from .root_intent import collect_session_start_denial_alerts, maybe_record_stop_denial_anomaly
 from .constants import (
     CONTRAST_FRAME_RE,
     DANGLING_REPLY_TTL_SECONDS,
@@ -169,6 +170,7 @@ def check_session_start_anomalies(
                     )
             except ValueError:
                 pass
+    alerts.extend(collect_session_start_denial_alerts(m_data, cutoff_dt=cutoff_24h))
 
     rpl_map = m_data.get("staged_replies") or {}
     if isinstance(rpl_map, dict):
@@ -431,6 +433,12 @@ def evaluate_operational_stop(
     term_reason = str(payload.get("terminationReason") or "")
     if term_reason and term_reason != "NO_TOOL_CALL":
         return {"decision": "stop"}
+    maybe_record_stop_denial_anomaly(
+        payload,
+        workspace_root=workspace_root,
+        manifest_path=resolve_manifest_path(workspace_root),
+        audit_log_path=audit_log_path,
+    )
 
     steps = _read_stop_transcript_steps(str(payload.get("transcriptPath") or payload.get("transcript_path") or ""))
     if not steps:

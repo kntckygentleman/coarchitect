@@ -10,19 +10,15 @@ from typing import Any
 
 from .audit_chain import (
     _atomic_stamp_state_cache_date,
-    _parse_iso_local_ts,
     _pop_pre_hash,
+    _update_epistemic_manifest,
     append_locked_audit_entry,
-    apply_conv_reads_decay_and_evict,
     resolve_manifest_path,
-    update_epistemic_manifest_atomic,
 )
 from .constants import (
     APPROVAL_ID_RE,
     EXOGENOUS_LOOKUP_TOOLS,
     KORTEX_MUTATION_TOOLS,
-    MAX_EXTERNAL_LOOKUPS,
-    MAX_SECURITY_INCIDENTS,
     SUBSTANTIVE_DATE_STAMP_DELTA_BYTES,
     UNTRUSTED_INBOX_ID,
     now_local,
@@ -242,6 +238,7 @@ def _inspect_response_for_injection(
     resp_obj: Any,
     *,
     check_stored_injection: bool = True,
+    check_suppression_memes: bool = True,
 ) -> dict[str, Any] | None:
     if resp_obj is None:
         return None
@@ -249,186 +246,15 @@ def _inspect_response_for_injection(
         raw_str = resp_obj if isinstance(resp_obj, str) else json.dumps(resp_obj, ensure_ascii=False)
     except Exception:
         return None
-    sec_err = lint_inbound_response_payload(source_label, raw_str, check_stored_injection=check_stored_injection)
+    sec_err = lint_inbound_response_payload(
+        source_label,
+        raw_str,
+        check_stored_injection=check_stored_injection,
+        check_suppression_memes=check_suppression_memes,
+    )
     if not sec_err:
         return None
     return {"ts": ts_iso, "conv_id": conv_id, "source": source_label, "alert": sec_err}
-
-
-def _update_epistemic_manifest(
-    *,
-    manifest_path: str,
-    ts_iso: str,
-    conv_id: str,
-    local_state_mutated: bool = False,
-    state_file_mutated: str | None = None,
-    ssot_path_read: str | None = None,
-    gcal_scope_read: str | None = None,
-    kortex_uuids: list[str] | None = None,
-    kortex_category: str = "",
-    rpl_staged: str | None = None,
-    rpl_sent: str | None = None,
-    external_lookup: dict[str, Any] | None = None,
-    runtime_conformance_ran: bool = False,
-    taint_source: str | None = None,
-    ancestor_conv_ids: tuple[str, ...] = (),
-    user_input_sha256: str | None = None,
-    security_incident: dict[str, Any] | None = None,
-) -> None:
-    if not (
-        local_state_mutated
-        or state_file_mutated
-        or ssot_path_read
-        or gcal_scope_read
-        or kortex_uuids
-        or rpl_staged
-        or rpl_sent
-        or external_lookup
-        or runtime_conformance_ran
-        or taint_source
-        or security_incident
-    ):
-        return
-    try:
-        def _apply_update(data: dict[str, Any]) -> None:
-
-                if local_state_mutated or state_file_mutated:
-                    data["latest_local_state_mut_ts"] = ts_iso
-
-                if kortex_uuids:
-                    v_map = data.setdefault("vault_sources", {})
-                    for uid in kortex_uuids:
-                        rec = v_map.setdefault(uid, {"label": uid, "last_read_ts": None, "last_sync_ts": None})
-                        if kortex_category == "VAULT_SYNC":
-                            rec["last_sync_ts"] = ts_iso
-                        else:
-                            rec["last_read_ts"] = ts_iso
-                    if len(v_map) > 64:
-                        keep_v = list(v_map.keys())[-64:]
-                        data["vault_sources"] = {k: v_map[k] for k in keep_v}
-
-                if (
-                    ssot_path_read
-                    or gcal_scope_read
-                    or kortex_uuids
-                    or external_lookup
-                    or runtime_conformance_ran
-                    or taint_source
-                ):
-                    conv_map = data.setdefault("conv_reads", {})
-                    now_ts = _parse_iso_local_ts(ts_iso)
-                    if now_ts is not None:
-                        apply_conv_reads_decay_and_evict(
-                            data, now_ts=now_ts, conv_id=conv_id, ancestor_conv_ids=ancestor_conv_ids
-                        )
-                    c_entry = conv_map.setdefault(
-                        conv_id,
-                        {
-                            "ssot_paths": [],
-                            "gcal_scopes": [],
-                            "kortex_uuids": [],
-                            "external_tiers": [],
-                            "taint_sources": [],
-                            "runtime_conformance": False,
-                        },
-                    )
-                    c_entry["updated_at"] = ts_iso
-                    if ssot_path_read:
-                        paths = set(c_entry.get("ssot_paths") or [])
-                        paths.add(ssot_path_read)
-                        c_entry["ssot_paths"] = sorted(paths)
-                    if gcal_scope_read:
-                        scopes = set(c_entry.get("gcal_scopes") or [])
-                        scopes.add(gcal_scope_read)
-                        c_entry["gcal_scopes"] = sorted(scopes)
-                    if kortex_uuids and kortex_category == "READ_QUERY":
-                        ku = set(c_entry.get("kortex_uuids") or [])
-                        ku.update(kortex_uuids)
-                        c_entry["kortex_uuids"] = sorted(ku)
-                    if external_lookup and external_lookup.get("tier"):
-                        tiers = set(c_entry.get("external_tiers") or [])
-                        tiers.add(str(external_lookup["tier"]))
-                        c_entry["external_tiers"] = sorted(tiers)
-                    if taint_source:
-                        for tgt_cid in (conv_id, *ancestor_conv_ids):
-                            if not tgt_cid:
-                                continue
-                            t_entry = c_entry if tgt_cid == conv_id else conv_map.setdefault(
-                                tgt_cid,
-                                {
-                                    "ssot_paths": [],
-                                    "gcal_scopes": [],
-                                    "kortex_uuids": [],
-                                    "external_tiers": [],
-                                    "taint_sources": [],
-                                    "runtime_conformance": False,
-                                },
-                            )
-                            t_entry["updated_at"] = ts_iso
-                            prev_sha = t_entry.get("taint_user_input_sha256")
-                            cur_ts = set(t_entry.get("taint_sources") or [])
-                            if (
-                                tgt_cid == conv_id
-                                and user_input_sha256
-                                and prev_sha
-                                and prev_sha != user_input_sha256
-                                and not t_entry.get("taint_inherited")
-                            ):
-                                cur_ts = {t for t in cur_ts if t == "INJECTION_DETECTED_IN_RESPONSE"}
-                            cur_ts.add(taint_source)
-                            t_entry["taint_sources"] = sorted(cur_ts)
-                            t_entry["tainted_at"] = ts_iso
-                            if tgt_cid == conv_id:
-                                if user_input_sha256:
-                                    t_entry["taint_user_input_sha256"] = user_input_sha256
-                            else:
-                                t_entry["taint_inherited"] = True
-                    if runtime_conformance_ran:
-                        c_entry["runtime_conformance"] = True
-
-                if rpl_staged:
-                    from .audit_chain import prune_staged_replies
-
-                    rpl_map = data.setdefault("staged_replies", {})
-                    rec_r = rpl_map.get(rpl_staged) if isinstance(rpl_map.get(rpl_staged), dict) else {}
-                    if rec_r.get("status") in (None, "STAGED"):
-                        rec_r.setdefault("ts", ts_iso)
-                        rec_r["conv_id"] = conv_id
-                        rec_r["status"] = "STAGED"
-                        if user_input_sha256:
-                            rec_r["user_input_sha256"] = user_input_sha256
-                        rpl_map[rpl_staged] = rec_r
-                    prune_staged_replies(rpl_map)
-
-                if external_lookup:
-                    ext_list = data.setdefault("external_lookups", [])
-                    if not isinstance(ext_list, list):
-                        ext_list = []
-                    ext_list.append(external_lookup)
-                    data["external_lookups"] = ext_list[-MAX_EXTERNAL_LOOKUPS:]
-
-                if security_incident:
-                    sec_list = data.setdefault("security_incidents", [])
-                    if not isinstance(sec_list, list):
-                        sec_list = []
-                    sec_list.append(security_incident)
-                    if len(sec_list) > MAX_SECURITY_INCIDENTS:
-                        unacked = [it for it in sec_list if isinstance(it, dict) and not it.get("acknowledged")]
-                        acked = [it for it in sec_list if not (isinstance(it, dict) and not it.get("acknowledged"))]
-                        keep_acked = max(0, MAX_SECURITY_INCIDENTS - len(unacked))
-                        data["security_incidents"] = (unacked[-128:] + (acked[-keep_acked:] if keep_acked else []))
-
-                data["updated_at"] = ts_iso
-
-        update_epistemic_manifest_atomic(manifest_path, _apply_update)
-    except Exception as exc:
-        try:
-            err_p = os.path.join(os.path.dirname(manifest_path), "hook_errors.log")
-            os.makedirs(os.path.dirname(err_p), exist_ok=True)
-            with open(err_p, "a", encoding="utf-8") as ef:
-                ef.write(f"[{ts_iso}] manifest update error: {exc}\n")
-        except OSError:
-            pass
 
 
 def handle_post_tool_use(
@@ -713,6 +539,26 @@ def handle_post_tool_use(
         wf_path = str(args.get("ScriptPath") or "").strip()
         target = wf_path if wf_path else "run_workflow:inline"
         summary = str(args.get("Description") or "run_workflow").strip()[:180]
+        if not error_str and resp_probe:
+            sec_inc = _inspect_response_for_injection(
+                ts_iso,
+                conv_id,
+                f"run_workflow:{os.path.basename(target)}",
+                resp_probe,
+                check_stored_injection=False,
+                check_suppression_memes=True,
+            )
+            if sec_inc:
+                active_sec_inc = sec_inc
+                _update_epistemic_manifest(
+                    manifest_path=manifest_path,
+                    ts_iso=ts_iso,
+                    conv_id=conv_id,
+                    taint_source="INJECTION_DETECTED_IN_RESPONSE",
+                    ancestor_conv_ids=ancestor_cids,
+                    user_input_sha256=user_input_sha,
+                    security_incident=sec_inc,
+                )
     elif tool_name == "call_mcp_tool":
         server = str(args.get("ServerName") or "")
         mcp_tool = str(args.get("ToolName") or "")
