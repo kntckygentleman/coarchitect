@@ -242,6 +242,7 @@ def cmd_stage_email(args: argparse.Namespace) -> None:
             "subject": subject,
             "body": body,
             "thread_id": reply_id,
+            "reply_to_message_id": getattr(args, "reply_message_id", None),
             "ts": now_iso,
             "staged_at": now_iso,
             "user_input_sha256": str(data.get("last_user_input_sha256") or ""),

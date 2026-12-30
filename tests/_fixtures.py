@@ -42,6 +42,8 @@ def copy_minimal_workspace(dst: Path) -> Path:
     ):
         if runtime_f.exists():
             runtime_f.unlink()
+    (dst / "state").mkdir(parents=True, exist_ok=True)
+    (dst / "state" / "epistemic_manifest.json").write_text("{}\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(dst), "init", "-q", "-b", "main"], check=True)
     subprocess.run(["git", "-C", str(dst), "config", "user.name", "Test Operator"], check=True)
     subprocess.run(["git", "-C", str(dst), "config", "user.email", "test@example.com"], check=True)

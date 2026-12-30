@@ -22,18 +22,10 @@ from .constants import (
 )
 from .mail_connector_gate import parse_non_mcp_mail_connector_tool
 from .patterns import (  # noqa: F401
-    _ALPHA_WORD4_RE,
-    _LEXICAL_SUFFIXES,
-    _TIER1_ANCHOR_GROUPS,
-    _build_exempt_stems,
-    _collect_tier2_slop_hits,
-    _count_markdown_slop_hits,
-    _is_soft_buzzword_exempt,
-    _is_tier1_match_exempt,
-    _normalize_lexical_stem,
-    _strip_markdown_code,
-    bold_colon_bullet_violation,
-    lint_markdown_slop,
+    _ALPHA_WORD4_RE, _LEXICAL_SUFFIXES, _TIER1_ANCHOR_GROUPS, _build_exempt_stems,
+    _collect_tier2_slop_hits, _count_markdown_slop_hits, _is_soft_buzzword_exempt,
+    _is_tier1_match_exempt, _normalize_lexical_stem, _strip_markdown_code,
+    bold_colon_bullet_violation, lint_markdown_slop,
 )
 
 
@@ -289,16 +281,59 @@ _INLINE_STATE_TOKEN_RE = re.compile(r"(?:^|[\s'\"/])(?:state|\.claude)(?:/|['\"]
 
 
 def _git_clean_hits_protected(scan_text: str) -> bool:
-    """True for non-dry-run git clean that is repo-wide, uses -x/-X, or names state/.claude."""
+    """True for non-dry-run git clean that is repo-wide, uses -x/-X or -e/--exclude, or names state/.claude."""
     for m in re.finditer(r"\bgit\b(?:\s+-[Cc]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+clean\b([^;&|\n]*)", scan_text):
         toks = [t.strip("'\"") for t in m.group(1).split()]
-        short_flags = "".join(t[1:] for t in toks if t.startswith("-") and not t.startswith("--"))
-        if "n" in short_flags or "--dry-run" in toks:
+        is_dry_run = has_force = has_x = has_exclude = after_dd = False
+        paths: list[str] = []
+        i = 0
+        while i < len(toks):
+            t = toks[i]
+            if after_dd:
+                if t:
+                    paths.append(t)
+            elif t == "--":
+                after_dd = True
+            elif t == "--dry-run":
+                is_dry_run = True
+            elif t == "--force":
+                has_force = True
+            elif t == "--exclude":
+                has_exclude = True
+                i += 1
+            elif t.startswith("--exclude="):
+                has_exclude = True
+            elif t.startswith("--"):
+                pass
+            elif t.startswith("-") and len(t) > 1:
+                flags = t[1:]
+                for idx_f, ch in enumerate(flags):
+                    if ch == "n":
+                        is_dry_run = True
+                    elif ch == "f":
+                        has_force = True
+                    elif ch in ("x", "X"):
+                        has_x = True
+                    elif ch == "e":
+                        has_exclude = True
+                        if idx_f + 1 == len(flags):
+                            i += 1
+                        break
+            elif t:
+                paths.append(t)
+            i += 1
+        if is_dry_run:
             continue
-        paths = [t for t in toks if t and not t.startswith("-")]
         if (
-            "x" in short_flags.lower() or not paths
-            or any(re.match(r"^(?:\./)?(?:state|\.claude)(?:/|$)|^\.{1,2}/?$|^/", p) for p in paths)
+            (has_force and (has_x or has_exclude))
+            or has_x
+            or has_exclude
+            or not paths
+            or any(
+                re.match(r"^(?:\./)?(?:state|\.claude)(?:/|$)|^\.{1,2}/?$|^/", p)
+                or bool(re.search(r"(?:^|/)\.\.(?:/|$)|[*?\[]|:\(", p))
+                for p in paths
+            )
         ):
             return True
     return False
@@ -315,7 +350,7 @@ def _inline_eval_hits_state_manifest(scan_text: str) -> bool:
 
 
 def should_check_stored_injection(target_path: str, workspace_root: str) -> bool:
-    """Enable stored prompt-injection checks on state, Vault, SSOT, and non-exempt .md/.mdc/.mdx/.txt files."""
+    """Enable stored prompt-injection checks on state, Vault, SSOT, and non-exempt doc/text files."""
     if not target_path:
         return False
     norm_low = target_path.replace("\\", "/").lower()
@@ -323,7 +358,7 @@ def should_check_stored_injection(target_path: str, workspace_root: str) -> bool
         return True
     if "/vault/" in norm_low or norm_low.startswith("vault/") or "/ssot/" in norm_low or norm_low.startswith("ssot/"):
         return True
-    if not norm_low.endswith((".md", ".mdc", ".mdx", ".txt")) or os.path.basename(norm_low) == "human-voice.md":
+    if not norm_low.endswith((".md", ".mdc", ".mdx", ".markdown", ".rst", ".txt")) or os.path.basename(norm_low) == "human-voice.md":
         return False
     try:
         ws_real = os.path.realpath(workspace_root)
@@ -542,57 +577,25 @@ def normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
         out.setdefault("toolCall", {})
         return out
 
-    ti = out.get("tool_input")
-    if not isinstance(ti, dict):
-        ti = {}
-
+    raw_ti = out.get("tool_input")
+    ti: dict[str, Any] = raw_ti if isinstance(raw_ti, dict) else {}
+    file_p = str(ti.get("file_path") or ti.get("path") or "")
     if raw_tool == "Write":
-        tc: dict[str, Any] = {
-            "name": "write_file",
-            "args": {
-                "Path": str(ti.get("file_path") or ti.get("path") or ""),
-                "Content": str(ti.get("content") or ""),
-            },
-        }
+        tc: dict[str, Any] = {"name": "write_file", "args": {"Path": file_p, "Content": str(ti.get("content") or "")}}
     elif raw_tool == "Edit":
-        tc = {
-            "name": "edit_file",
-            "args": {
-                "Path": str(ti.get("file_path") or ti.get("path") or ""),
-                "Target": str(ti.get("old_string") or ""),
-                "Replacement": str(ti.get("new_string") or ""),
-            },
-        }
+        tc = {"name": "edit_file", "args": {"Path": file_p, "Target": str(ti.get("old_string") or ""), "Replacement": str(ti.get("new_string") or "")}}
     elif raw_tool == "MultiEdit":
         raw_edits = ti.get("edits")
-        edits: list[Any] = raw_edits if isinstance(raw_edits, list) else []
-        norm_edits: list[dict[str, str]] = []
-        for item in edits:
-            if isinstance(item, dict):
-                norm_edits.append({
-                    "Target": str(item.get("old_string") or ""),
-                    "Replacement": str(item.get("new_string") or ""),
-                })
-        tc = {
-            "name": "edit_file",
-            "args": {
-                "Path": str(ti.get("file_path") or ti.get("path") or ""),
-                "Edits": norm_edits,
-            },
-        }
+        norm_edits = [
+            {"Target": str(it.get("old_string") or ""), "Replacement": str(it.get("new_string") or "")}
+            for it in (raw_edits if isinstance(raw_edits, list) else [])
+            if isinstance(it, dict)
+        ]
+        tc = {"name": "edit_file", "args": {"Path": file_p, "Edits": norm_edits}}
     elif raw_tool == "Read":
-        tc = {
-            "name": "read_file",
-            "args": {"Path": str(ti.get("file_path") or ti.get("path") or "")},
-        }
+        tc = {"name": "read_file", "args": {"Path": file_p}}
     elif raw_tool == "Bash":
-        tc = {
-            "name": "run_command",
-            "args": {
-                "CommandLine": str(ti.get("command") or ti.get("cmd") or ""),
-                "toolSummary": str(ti.get("description") or ""),
-            },
-        }
+        tc = {"name": "run_command", "args": {"CommandLine": str(ti.get("command") or ti.get("cmd") or ""), "toolSummary": str(ti.get("description") or "")}}
     elif raw_tool in ("Task", "Agent"):
         sub_type = str(ti.get("subagent_type") or ti.get("type") or ti.get("name") or "worker")
         has_explicit_model = "model" in ti or "Model" in ti

@@ -135,6 +135,7 @@ class V240Stage2MailAndBootstrapTests(unittest.TestCase):
             ws = Path(td)
             (ws / "state").mkdir(parents=True)
             man_p = ws / "state" / "epistemic_manifest.json"
+            man_p.write_text("{}\n", encoding="utf-8")
 
             clean_draft = self._pre(
                 ws,

@@ -27,7 +27,9 @@ BLOCKED_OS_EXEC_ATTRS = frozenset({
     "system", "popen", "fork", "forkpty", "execl", "execle", "execlp",
     "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle",
     "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "posix_spawn", "posix_spawnp",
 })
+BLOCKED_INSPECT_ATTRS = frozenset({"inspect", "getmembers", "getmembers_static"})
 
 _DEBUG_HEADER_RE = re.compile(
     r"(?:^|[\r\n>'\"`])\s*\[\s*[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?\s+debug\s+mode\s*\]",
@@ -144,12 +146,16 @@ def inspect_workflow_ast(
             continue
         if isinstance(node, ast.ImportFrom):
             mod_name = node.module or ""
-            mod_top = mod_name.split(".", 1)[0]
-            if mod_top in BLOCKED_WORKFLOW_IMPORTS:
-                blocked_imports.append(mod_top)
-            elif mod_name == "os":
+            mod_parts = [p for p in mod_name.split(".") if p]
+            mod_top = mod_parts[0] if mod_parts else ""
+            hit_imp = next((p for p in mod_parts if p in BLOCKED_WORKFLOW_IMPORTS), "")
+            if hit_imp:
+                blocked_imports.append(hit_imp)
+            else:
                 for alias in node.names:
-                    if alias.name in BLOCKED_OS_EXEC_ATTRS:
+                    if alias.name in BLOCKED_INSPECT_ATTRS:
+                        blocked_calls.append(f"{mod_top or 'from'}.{alias.name}")
+                    elif mod_name == "os" and alias.name in BLOCKED_OS_EXEC_ATTRS:
                         blocked_calls.append(f"os.{alias.name}")
             continue
         if isinstance(node, ast.Attribute):
@@ -157,6 +163,8 @@ def inspect_workflow_ast(
                 blocked_calls.append(f"dunder:{node.attr}")
             elif node.attr in BLOCKED_OS_EXEC_ATTRS:
                 blocked_calls.append(f"os.{node.attr}")
+            elif node.attr in BLOCKED_INSPECT_ATTRS:
+                blocked_calls.append(f"inspect.{node.attr}")
             continue
         if isinstance(node, ast.Subscript):
             if isinstance(node.value, ast.Call) and _call_name(node.value) in ("globals", "locals", "vars"):
@@ -168,6 +176,8 @@ def inspect_workflow_ast(
             blocked_calls.append(node.func.id)
         elif _call_name(node) == "attrgetter":
             blocked_calls.append("attrgetter")
+        elif _call_name(node) in BLOCKED_INSPECT_ATTRS:
+            blocked_calls.append(f"inspect.{_call_name(node)}")
         elif _call_name(node) == "getattr":
             if len(node.args) < 2:
                 blocked_calls.append("getattr:<dynamic>")
@@ -182,7 +192,12 @@ def inspect_workflow_ast(
                     blocked_calls.append("getattr:os")
                 elif not (isinstance(attr_node, ast.Constant) and isinstance(attr_node.value, str)):
                     blocked_calls.append("getattr:<dynamic>")
-                elif attr_node.value.startswith("__") or attr_node.value in BLOCKED_OS_EXEC_ATTRS or attr_node.value in BLOCKED_WORKFLOW_BUILTINS:
+                elif (
+                    attr_node.value.startswith("__")
+                    or attr_node.value in BLOCKED_OS_EXEC_ATTRS
+                    or attr_node.value in BLOCKED_WORKFLOW_BUILTINS
+                    or attr_node.value in BLOCKED_INSPECT_ATTRS
+                ):
                     blocked_calls.append(f"getattr:{attr_node.value}")
         fn_name = _call_name(node)
         if fn_name == "parallel":

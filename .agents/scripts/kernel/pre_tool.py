@@ -14,7 +14,7 @@ from .audit_chain import (
     append_locked_audit_entry, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
 from .cli import resolve_effective_user_input, user_input_is_authoritative
-from .mail_connector_gate import evaluate_mail_connector_pre_tool_gate
+from .mail_connector_gate import check_manifest_integrity, evaluate_mail_connector_pre_tool_gate
 from .outbound_gate import (
     check_audit_log_shell_locks,
     check_run_workflow_pre_tool_gate,
@@ -79,6 +79,22 @@ def _resolve_active_taint(
     return active, has_sticky
 
 
+def _resolve_active_taint_fail_closed(
+    manifest_path: str,
+    load_manifest_fn: Any,
+    conv_id: str,
+    payload: dict[str, Any],
+    user_input_sha: str,
+) -> tuple[dict[str, Any], list[str], bool, str]:
+    """Load manifest strictly; treat missing or corrupt manifest as tainted/fail-closed instead of {}."""
+    m_strict, man_err = check_manifest_integrity(manifest_path)
+    if man_err or m_strict is None:
+        return {}, [man_err or "MANIFEST_CORRUPT_FAIL_CLOSED"], False, (man_err or "MANIFEST_CORRUPT_FAIL_CLOSED")
+    m_data = load_manifest_fn(manifest_path)
+    active, has_sticky = _resolve_active_taint(m_data, conv_id, payload, user_input_sha)
+    return m_data, active, has_sticky, ""
+
+
 def evaluate_base_pre_tool_use(
     payload: dict[str, Any],
     *,
@@ -103,12 +119,14 @@ def evaluate_base_pre_tool_use(
         tz_name=tz_name,
     )
     if res.get("decision") == "deny":
-        record_pre_tool_denial_from_payload(
-            normalize_hook_payload(payload),
-            res,
-            workspace_root=workspace_root,
-            manifest_path=resolve_manifest_path(workspace_root),
-        )
+        m_path = resolve_manifest_path(workspace_root)
+        if not check_manifest_integrity(m_path)[1]:
+            record_pre_tool_denial_from_payload(
+                normalize_hook_payload(payload),
+                res,
+                workspace_root=workspace_root,
+                manifest_path=m_path,
+            )
     return res
 
 
@@ -514,18 +532,18 @@ def _evaluate_base_pre_tool_use_core(
         exfil_re = facade_attr("EXFIL_AND_SLOPSQUAT_CMD_RE", EXFIL_AND_SLOPSQUAT_CMD_RE)
         exfil_m = exfil_re.search(cmd_line)
         if exfil_m:
-            active_taint, _ = _resolve_active_taint(
-                load_manifest_fn(manifest_path), conv_id, payload, user_input_sha
+            _, active_taint, _, man_err = _resolve_active_taint_fail_closed(
+                manifest_path, load_manifest_fn, conv_id, payload, user_input_sha
             )
             matched_bin = re.sub(r"\s+", " ", exfil_m.group(1).strip().lower()).rstrip("(").strip()
-            if active_taint and not auth_cmd_fn(auth_input, matched_bin):
+            if (man_err and not in_debug_mode) or (active_taint and not auth_cmd_fn(auth_input, matched_bin)):
                 return {
                     "decision": "deny",
                     "reason": (
-                        f"CaMeL Taint Gate: Conversation has ingested untrusted external content "
-                        f"({', '.join(active_taint)}). Outbound network or package-install token "
-                        f"'{matched_bin}' is blocked unless explicitly requested in the operator's "
-                        "current prompt or cleared via '--clear-taint'."
+                        f"CaMeL Taint Gate (fail-closed): Conversation has ingested untrusted external content "
+                        f"or manifest integrity failed ({', '.join(active_taint)}). Outbound network or "
+                        f"package-install token '{matched_bin}' is blocked unless explicitly requested in the "
+                        "operator's current prompt (with a valid manifest) or cleared via '--clear-taint'."
                     ),
                 }
 
@@ -542,7 +560,9 @@ def _evaluate_base_pre_tool_use_core(
 
     mail_deny = evaluate_mail_connector_pre_tool_gate(
         tool_name, args,
-        taint_loader=lambda: _resolve_active_taint(load_manifest_fn(manifest_path), conv_id, payload, user_input_sha)[0],
+        taint_loader=lambda: _resolve_active_taint_fail_closed(
+            manifest_path, load_manifest_fn, conv_id, payload, user_input_sha
+        )[1],
         workspace_root=workspace_root, manifest_path=manifest_path,
         audit_log_path=os.path.join(workspace_root, "state", "audit_log.jsonl"),
         conv_id=conv_id, step_idx=step_idx, now_dt=now_local(tz_name),
@@ -672,14 +692,18 @@ def _evaluate_base_pre_tool_use_core(
         is_banned_fn=facade_attr("_is_banned_model", _is_banned_model),
     )
     if sync_child_taint:
-        m_sub = load_manifest_fn(manifest_path)
-        _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
+        m_sub, act_sub, _, man_err_sub = _resolve_active_taint_fail_closed(
+            manifest_path, load_manifest_fn, conv_id, payload, user_input_sha
+        )
+        if not man_err_sub:
+            _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, act_sub, tz_name=tz_name)
     if slot_res is not None:
         return slot_res
 
     if tool_name == "run_workflow":
-        m_wf = load_manifest_fn(manifest_path)
-        act_wf, sticky_wf = _resolve_active_taint(m_wf, conv_id, payload, user_input_sha)
+        m_wf, act_wf, sticky_wf, man_err_wf = _resolve_active_taint_fail_closed(
+            manifest_path, load_manifest_fn, conv_id, payload, user_input_sha
+        )
         wf_err = check_run_workflow_pre_tool_gate(
             args,
             payload,
@@ -695,6 +719,7 @@ def _evaluate_base_pre_tool_use_core(
         )
         if wf_err is not None:
             return wf_err
-        _sync_child_taint_if_changed(m_wf, manifest_path, conv_id, act_wf, tz_name=tz_name)
+        if not man_err_wf:
+            _sync_child_taint_if_changed(m_wf, manifest_path, conv_id, act_wf, tz_name=tz_name)
 
     return {"decision": "allow"}

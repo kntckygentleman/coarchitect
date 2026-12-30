@@ -176,6 +176,7 @@ class V240Stage3BusinessAndClaudeAppTests(unittest.TestCase):
                         "Arguments": {
                             "message": {
                                 "subject": "Overdue Task: Q4 audit sign-off",
+                                "body": {"contentType": "Text", "content": "Please sign off today."},
                                 "toRecipients": [{"emailAddress": {"address": "bob@corp.example"}}],
                                 "ccRecipients": [],
                             }
