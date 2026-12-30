@@ -33,11 +33,13 @@ from core_hooks import (  # noqa: E402
     lint_markdown_slop,
     lint_security_payload,
     now_local,
+    should_check_stored_injection,
 )
 from engine.bootstrap_safety import (  # noqa: E402
     ensure_posix_exec_bits,
+    ensure_target_gitignore_entries,
     evaluate_bootstrap_preflight,
-    format_conflict_refusal_message,
+    format_hazard_refusal_message,
     merge_claude_settings_json,
     reset_workspace_to_bootstrap,
     resolve_platforms,
@@ -64,6 +66,7 @@ from engine.renderer import (  # noqa: E402
     render_local_ssot_canon_md,
     render_operator_profile_md,
     render_routing_matrix_md,
+    render_starter_company_style_md,
     render_state_hydration_rule,
     render_system_prompt,
     render_workspace_config_json,
@@ -366,26 +369,6 @@ def cmd_build(args: argparse.Namespace) -> int:
     today_iso = now_dt.date().isoformat()
     selected_platforms = _resolve_platforms(args.platform, host_info)
     ssot_backend, ssot_target = _resolve_ssot_args(args.ssot, args.ssot_target, args.notebook_id)
-
-    sys_prompt_md = render_system_prompt(spec)
-    op_profile_md = render_operator_profile_md(
-        spec,
-        host_info,
-        today_iso,
-        ssot_backend=ssot_backend,
-        ssot_target=ssot_target,
-        platforms=selected_platforms,
-    )
-    routing_md = render_routing_matrix_md(
-        host_info,
-        today_iso,
-        ssot_backend=ssot_backend,
-        ssot_target=ssot_target,
-    )
-    sprint_md = render_active_sprint_md(spec, today_iso)
-    adr_md = render_archive_decisions_md(spec, host_info, today_iso)
-    hydration_md = render_state_hydration_rule(op_profile_md, routing_md, sprint_md)
-    hooks_json_str = render_hooks_json(host_info, target_dir, spec["architect"]["name"])
     stop_voice_mode = str(getattr(args, "stop_voice_mode", "") or "").strip().lower()
     voice_profile = str(getattr(args, "voice_profile", "") or "").strip().lower()
     voice_exempt_paths = [str(x).strip() for x in (getattr(args, "voice_exempt_path", None) or []) if str(x).strip()]
@@ -393,44 +376,46 @@ def cmd_build(args: argparse.Namespace) -> int:
     if existing_cfg_p.is_file():
         try:
             old_cfg = json.loads(existing_cfg_p.read_text(encoding="utf-8"))
-            if not stop_voice_mode:
-                old_mode = str(old_cfg.get("stop_voice_mode") or "").strip().lower()
-                if old_mode in ("active", "passive"):
-                    stop_voice_mode = old_mode
-            if not voice_profile:
-                old_prof = str(old_cfg.get("voice_profile") or "").strip().lower()
-                if old_prof in ("strict", "core_only", "company_override"):
-                    voice_profile = old_prof
+            if not stop_voice_mode and str(old_cfg.get("stop_voice_mode") or "").lower() in ("active", "passive"):
+                stop_voice_mode = str(old_cfg["stop_voice_mode"]).lower()
+            if not voice_profile and str(old_cfg.get("voice_profile") or "").lower() in ("strict", "core_only", "company_override"):
+                voice_profile = str(old_cfg["voice_profile"]).lower()
             if not voice_exempt_paths and isinstance(old_cfg.get("voice_exempt_paths"), list):
                 voice_exempt_paths = [str(x).strip() for x in old_cfg["voice_exempt_paths"] if str(x).strip()]
         except Exception:
             pass
     if stop_voice_mode not in ("active", "passive"):
         stop_voice_mode = "active"
+    company_style_p = target_dir / ".agents" / "rules" / "company-style.md"
     if voice_profile not in ("strict", "core_only", "company_override"):
-        voice_profile = "company_override" if (target_dir / ".agents" / "rules" / "company-style.md").is_file() else "strict"
+        voice_profile = "company_override" if (company_style_p.is_file() and not company_style_p.is_symlink()) else "strict"
+    has_company_style = (voice_profile == "company_override") or (company_style_p.is_file() and not company_style_p.is_symlink())
+    sys_prompt_md = render_system_prompt(spec, include_company_style=has_company_style)
+    op_profile_md = render_operator_profile_md(spec, host_info, today_iso, ssot_backend=ssot_backend, ssot_target=ssot_target, platforms=selected_platforms)
+    routing_md = render_routing_matrix_md(host_info, today_iso, ssot_backend=ssot_backend, ssot_target=ssot_target)
+    sprint_p = target_dir / "state" / "active_sprint.md"
+    keep_sprint = sprint_p.is_file() and not sprint_p.is_symlink() and not args.force
+    sprint_md = sprint_p.read_text(encoding="utf-8", errors="replace") if keep_sprint else render_active_sprint_md(spec, today_iso)
+    adr_p = target_dir / "state" / "archive_decisions.md"
+    keep_adr = adr_p.is_file() and not adr_p.is_symlink() and not args.force
+    hydration_md = render_state_hydration_rule(op_profile_md, routing_md, sprint_md)
+    hooks_json_str = render_hooks_json(host_info, target_dir, spec["architect"]["name"])
     ws_cfg_str = render_workspace_config_json(
-        spec,
-        host_info,
-        kortex_account=args.kortex_account,
-        default_notebook_id=args.notebook_id,
-        ssot_backend=ssot_backend,
-        ssot_target=ssot_target,
-        platforms=selected_platforms,
-        stop_voice_mode=stop_voice_mode,
-        voice_profile=voice_profile,
-        voice_exempt_paths=voice_exempt_paths,
+        spec, host_info, kortex_account=args.kortex_account, default_notebook_id=args.notebook_id,
+        ssot_backend=ssot_backend, ssot_target=ssot_target, platforms=selected_platforms,
+        stop_voice_mode=stop_voice_mode, voice_profile=voice_profile, voice_exempt_paths=voice_exempt_paths,
     )
-
     md_targets: dict[str, str] = {
-        "SYSTEM_PROMPT.md": sys_prompt_md,
-        "AGENTS.md": sys_prompt_md,
+        "SYSTEM_PROMPT.md": sys_prompt_md, "AGENTS.md": sys_prompt_md,
         ".agents/rules/state-hydration.md": hydration_md,
-        "state/operator_profile.md": op_profile_md,
-        "state/routing_matrix.md": routing_md,
-        "state/active_sprint.md": sprint_md,
-        "state/archive_decisions.md": adr_md,
+        "state/operator_profile.md": op_profile_md, "state/routing_matrix.md": routing_md,
     }
+    if not keep_sprint:
+        md_targets["state/active_sprint.md"] = sprint_md
+    if not keep_adr:
+        md_targets["state/archive_decisions.md"] = render_archive_decisions_md(spec, host_info, today_iso)
+    if voice_profile == "company_override" and not company_style_p.exists() and not company_style_p.is_symlink():
+        md_targets[".agents/rules/company-style.md"] = render_starter_company_style_md()
     raw_targets: dict[str, str] = {
         "state/workspace_config.json": ws_cfg_str,
         ".agents/hooks.json": hooks_json_str,
@@ -466,18 +451,23 @@ def cmd_build(args: argparse.Namespace) -> int:
             canon_key = str(rel_checked).replace("\\", "/")
         except ValueError:
             canon_key = SSOT_SPECS["local"]["default_target"]
-        md_targets[canon_key] = render_local_ssot_canon_md(spec, today_iso)
+        canon_p = target_dir / canon_key
+        if not (canon_p.is_file() and not canon_p.is_symlink() and not args.force):
+            md_targets[canon_key] = render_local_ssot_canon_md(spec, today_iso)
 
     for rel_path, content in md_targets.items():
-        sec_err = lint_security_payload(rel_path, content, check_stored_injection=rel_path.startswith("state/"))
+        if keep_sprint and rel_path == ".agents/rules/state-hydration.md":
+            continue
+        check_inj = should_check_stored_injection(rel_path, str(target_dir))
+        sec_err = lint_security_payload(rel_path, content, check_stored_injection=check_inj)
         if sec_err:
             sys.stderr.write(f"Build aborted ({rel_path}): {sec_err}\n")
             return 1
-        slop_err = lint_markdown_slop(rel_path, content)
+        slop_err = lint_markdown_slop(rel_path, content, workspace_root=str(target_dir))
         if slop_err:
             sys.stderr.write(f"Build aborted ({rel_path}): {slop_err}\n")
             return 1
-        bul_err = bold_colon_bullet_violation(content)
+        bul_err = bold_colon_bullet_violation(content, target_path=rel_path, workspace_root=str(target_dir))
         if bul_err:
             sys.stderr.write(f"Build aborted ({rel_path}): {bul_err}\n")
             return 1
@@ -492,20 +482,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         force=bool(args.force),
     )
     if not preflight["ok"]:
-        sys.stderr.write(format_conflict_refusal_message(target_dir, preflight["conflicts"]))
-        print(
-            json.dumps(
-                {
-                    "status": "CONFLICT",
-                    "workspace_root": str(target_dir),
-                    "conflicts": preflight["conflicts"],
-                },
-                indent=2,
-            )
-        )
+        sys.stderr.write(format_hazard_refusal_message(target_dir, preflight))
+        print(json.dumps({**preflight, "workspace_root": str(target_dir)}, indent=2))
         return 1
 
     target_dir.mkdir(parents=True, exist_ok=True)
+    ensure_target_gitignore_entries(target_dir)
     backup_dir: Path | None = None
     backed_up_files: list[str] = []
     if args.backup:
@@ -591,6 +573,13 @@ def cmd_build(args: argparse.Namespace) -> int:
     if args.backup:
         report["backup_dir"] = str(backup_dir) if backup_dir else None
         report["backed_up_files"] = backed_up_files
+        if backup_dir and "CLAUDE.md" in md_targets and "CLAUDE.md" in preflight["conflicts"]:
+            notice = (
+                f"NOTICE: Replaced existing user CLAUDE.md. Original project instructions were backed up to "
+                f"'{backup_dir / 'CLAUDE.md'}'; merge your custom project rules back in under debug mode."
+            )
+            sys.stderr.write(notice + "\n")
+            report["notices"] = [notice]
     report["host"] = host_info
     print(json.dumps(report, indent=2))
     return 0 if report.get("status") == "VERIFIED" else 1
@@ -610,7 +599,7 @@ def cmd_refresh_hydration(args: argparse.Namespace) -> int:
         rt_p.read_text(encoding="utf-8"),
         sp_p.read_text(encoding="utf-8"),
     )
-    slop_err = lint_markdown_slop(".agents/rules/state-hydration.md", hydration_md)
+    slop_err = lint_markdown_slop(".agents/rules/state-hydration.md", hydration_md, workspace_root=str(target_dir))
     if slop_err:
         sys.stderr.write(f"{slop_err}\n")
         return 1

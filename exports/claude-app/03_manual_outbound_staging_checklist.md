@@ -30,4 +30,4 @@ Verify each item before sending outside the chat window:
 
 ## Boundary Note
 
-This checklist is prompt guidance only inside the Claude chat app. For physical blocking of direct `send_mail`, `send_message`, `reply`, or `forward` tool calls and automatic `CaMeL` taint quarantine, install Claude Code hooks via `python3 bootstrap.py build --platform claude --backup` or place a local MCP proxy in front of your mail connector.
+This checklist is prompt guidance only inside the Claude chat app. For physical blocking of direct `send_mail`, `send_message`, `reply`, or `forward` tool calls and automatic untrusted-inbox session quarantine, install Claude Code hooks via `python3 bootstrap.py build --platform claude --backup` or place a local MCP proxy in front of your mail connector.

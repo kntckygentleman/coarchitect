@@ -20,7 +20,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from core_hooks import (  # noqa: E402
     _load_epistemic_manifest,
-    exclusive_file_lock,
     lint_markdown_slop,
     lint_security_payload,
     prune_staged_replies,
@@ -236,6 +235,7 @@ def cmd_stage_email(args: argparse.Namespace) -> None:
             "channel": "email",
             "to": to_addr,
             "cc": str(getattr(args, "cc", "") or ""),
+            "bcc": str(getattr(args, "bcc", "") or ""),
             "subject": subject,
             "body": body,
             "thread_id": reply_id,
@@ -437,6 +437,7 @@ def build_parser() -> argparse.ArgumentParser:
         p_eml = sub.add_parser(alias, help="Stage an outbound email draft for confirmation", allow_abbrev=False)
         p_eml.add_argument("--to", default="")
         p_eml.add_argument("--cc", default="")
+        p_eml.add_argument("--bcc", default="")
         p_eml.add_argument("--subject", required=True)
         p_eml.add_argument("--body", required=True)
         p_eml.add_argument("--thread-id", default=None)

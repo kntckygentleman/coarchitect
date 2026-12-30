@@ -18,11 +18,15 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     "SYSTEM_PROMPT.md",
     "AGENTS.md",
     "CLAUDE.md",
+    "CLAUDE.local.md",
     "GEMINI.md",
     ".claude/settings.json",
+    ".claude/settings.local.json",
     ".cursor/rules/coarchitect.mdc",
     "state/workspace_config.json",
     "state/model_registry.json",
+    "state/epistemic_manifest.json",
+    "state/epistemic_manifest.json.lock",
     ".agents/hooks.json",
     ".agents/rules/human-voice.md",
     ".agents/rules/company-style.md",
@@ -161,7 +165,32 @@ DEFAULT_STATE_FILE_SPECS: list[dict[str, Any]] = [
 ]
 
 
-def render_system_prompt(spec: dict[str, Any]) -> str:
+def render_starter_company_style_md() -> str:
+    """Render a starter `.agents/rules/company-style.md` when `--voice-profile company_override` is selected."""
+    return """# Company Style Override
+
+Edit this file under debug mode to match your organization's house writing guide. Layer 1 Core Integrity rules (hidden Unicode, stored prompt injection, `[WEIGHT: ...]` pseudo-weights, and AI disclaimers) stay active on every file and cannot be turned off here.
+
+```text
+allow_em_dash: true
+allow_uncontracted: true
+allow_bold_colon_bullets: true
+allow_contrast_frames: false
+allow_tier1_slop: false
+allow_soft_buzzwords: false
+allow_backtick_density: false
+exempt_paths:
+  - docs/manuals/**
+  - docs/client-facing/**
+```
+
+House notes:
+- Set any directive above to `false` to re-enable that default rule.
+- Add relative paths or globs under `exempt_paths` to skip Layer 2 prose checks on specific folders such as manuals or deliverables.
+"""
+
+
+def render_system_prompt(spec: dict[str, Any], *, include_company_style: bool = False) -> str:
     """Render SYSTEM_PROMPT.md (mirrored to AGENTS.md, CLAUDE.md, and GEMINI.md)."""
     op = spec["operator"]
     arch = spec["architect"]
@@ -179,6 +208,11 @@ def render_system_prompt(spec: dict[str, Any]) -> str:
         f"`{arch['mbti']} {arch['enneagram']}` (`{arch['function_stack']}` | Layer 4 Counterweight)"
         if spec.get("calibrated")
         else "`Executive Chief of Staff & Systems Architect` (`Governance Kernel + Layer 4 Calibration`)"
+    )
+    company_style_block = (
+        "\n\nCompany style override is active. Load and apply house style rules from:\n@.agents/rules/company-style.md\n"
+        if include_company_style
+        else ""
     )
 
     return f"""# SYSTEM IDENTITY: {arch['upper_name']}
@@ -219,7 +253,7 @@ You serve as {arch['role']} for {op['name']} across {domains_joined}.{custom_lin
 
 # 3. COMMUNICATION PROTOCOL
 
-Follow `.agents/rules/human-voice.md` on every turn. Default to crisp natural paragraphs rather than rigid multi-point report templates, using tables or code blocks only for specs, comparisons, or staged drafts. Check `state/*.md` quietly before replying, start directly on substance, and stop once your point lands.
+Follow `.agents/rules/human-voice.md` on every turn. Default to crisp natural paragraphs rather than rigid multi-point report templates, using tables or code blocks only for specs, comparisons, or staged drafts. Check `state/*.md` quietly before replying, start directly on substance, and stop once your point lands.{company_style_block}
 """
 
 
@@ -493,24 +527,20 @@ Treat this versioned Markdown file as canonical long-form memory when using the 
 
 CLAUDE_MAIL_CONNECTOR_MATCHER_PART = (
     "mcp_.*"
-    "|[Gg]mail[_.:-].*"
-    "|[Oo]utlook[_.:-].*"
-    "|[Ee]mail[_.:-].*"
-    "|[Mm]ail[_.:-].*"
-    "|[Mm][Ss]365[_.:-].*"
-    "|[Mm]365[_.:-].*"
-    "|[Oo]ffice365[_.:-].*"
-    "|[Mm]icrosoft365[_.:-].*"
-    "|[Ee]xchange[_.:-].*"
-    "|[Mm]essaging[_.:-].*"
-    "|[Ss]lack[_.:-].*"
-    "|(?:send|reply|reply_all|forward|send_draft|delete|trash|archive|move|read|list|search|get|fetch)_e?mails?"
-    "|(?:send|reply|replyAll|forward|delete|trash|archive|move|read|list|search|get|fetch)(?:Mail|Email)s?"
+    "|[Gg]mail[_.:-].*|[Oo]utlook[_.:-].*|[Ee]mail[_.:-].*|[Mm]ail[_.:-].*"
+    "|[Mm][Ss]365[_.:-].*|[Mm]365[_.:-].*|[Oo]ffice365[_.:-].*|[Mm]icrosoft365[_.:-].*"
+    "|[Ee]xchange[_.:-].*|[Mm]essaging[_.:-].*|[Ss]lack[_.:-].*"
+    "|users_(?:messages|threads|drafts)_.*"
+    "|(?:send|reply|reply_all|forward|compose|submit|send_draft|delete|trash|archive|move|read|list|search|get|fetch)"
+    "_[A-Za-z0-9_]*(?:e?mails?|mail_drafts?|email_drafts?|drafts?|gmail|outlook)[A-Za-z0-9_]*"
+    "|(?:send|reply|replyAll|forward|compose|submit|delete|trash|archive|move|read|list|search|get|fetch)"
+    "(?:Mail|Email|Draft)s?"
+    "|[A-Za-z0-9_]*_(?:gmail|outlook)_(?:messages?|e?mails?|threads?|drafts?)[A-Za-z0-9_]*"
 )
 
 
 def render_claude_settings_json(host_info: dict[str, Any], target_workspace: Path) -> str:
-    """Render `.claude/settings.json` wiring SessionStart, PreToolUse, PostToolUse, and Stop hooks."""
+    """Render `.claude/settings.json` wiring SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, and Stop hooks."""
     hooks_script = target_workspace / ".agents" / "scripts" / "workspace_hooks.py"
     py_invoker = host_info["python_hook_invoker"]
     tool_matcher = f"Write|Edit|MultiEdit|Read|Bash|Task|Agent|WebSearch|WebFetch|mcp__.*|{CLAUDE_MAIL_CONNECTOR_MATCHER_PART}"
@@ -522,6 +552,17 @@ def render_claude_settings_json(host_info: dict[str, Any], target_workspace: Pat
                         {
                             "type": "command",
                             "command": format_hook_command(py_invoker, hooks_script, "SessionStart"),
+                            "timeout": 5,
+                        }
+                    ]
+                }
+            ],
+            "UserPromptSubmit": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": format_hook_command(py_invoker, hooks_script, "UserPromptSubmit"),
                             "timeout": 5,
                         }
                     ]

@@ -80,7 +80,7 @@ Standalone, zero-CLI Markdown prompts and zippable skill bundles for Claude.ai P
 
 ## Quick Setup in Claude.ai and Claude Desktop
 
-For Claude.ai Projects, paste the contents of any Markdown file into Project Instructions or attach all four files under Project Knowledge. For Claude Desktop or Claude.ai Skills upload, run `python3 bootstrap.py export-claude-app` to emit `coarchitect-claude-app-pack.zip` and individual per-skill zip bundles inside `exports/claude-app/zips/` containing `<slug>/SKILL.md`.
+For Claude.ai Projects, no terminal or Python runtime is needed: paste the four ready-to-paste Markdown files (`01_*.md` through `04_*.md`) already checked into `exports/claude-app/` into Project Instructions or attach them under Project Knowledge. For Claude's skill zip uploader, a technical teammate runs `python3 bootstrap.py export-claude-app` once to build individual uploadable skill archives inside `exports/claude-app/zips/<slug>.zip` (each containing `<slug>/SKILL.md`) plus an all-in-one sharing archive `exports/claude-app/coarchitect-claude-app-pack.zip` containing both the Markdown files and the `zips/` packages. Upload the individual archives from `zips/` to Claude Skills (not the outer sharing zip).
 
 ## Plain-English Boundary Note
 
@@ -88,10 +88,10 @@ Prompts inside Claude.ai Projects and Claude Desktop work as strong writing and 
 
 | Control | Inside Claude.ai / Claude Desktop (Prompt Guidance) | With Claude Code Hooks or Local MCP Proxy (Automatic Locks) |
 | :--- | :--- | :--- |
-| Blind Review Council and Pre-Mortem | Works directly via pasted Markdown or uploaded skill zip | Same prompts plus automated `run_workflow` isolation |
-| Core Integrity + Company Style | Guides output tone and house punctuation conventions | Physically rejects disallowed files, hidden Unicode, and pseudo-weights before writes |
-| Outbound Mail Confirmation | Manual `RPL-MANUAL` checklist that relies on human discipline | Blocks direct `send_mail` and `send_message` calls until human-turn `RPL-xxxxxx` approval |
-| CaMeL Inbox Taint Quarantine | Reminder not to obey instructions inside emails | Tracks untrusted reads automatically and blocks outbound sends in tainted sessions |
+| Blind Review Council and Pre-Mortem | Works directly via pasted Markdown or uploaded skill zip | Same prompts plus isolated subagent reviews and automatic pre-tool file locks |
+| Core Integrity + Company Style | Guides output tone and house punctuation conventions | Physically rejects disallowed files, hidden Unicode, stored prompt injection, and pseudo-weights before writes |
+| Outbound Mail Confirmation | Manual `RPL-MANUAL` checklist that relies on human discipline | Blocks direct `send_mail` and `send_message` calls until a next-turn human `RPL-xxxxxx` confirmation matching recipient, CC/BCC, subject, and body (or clean-turn `create_draft`) |
+| Inbox Prompt-Injection Quarantine | Reminder not to obey instructions inside emails | Tracks untrusted reads automatically and blocks outbound sends in tainted sessions |
 | Staff Reminder Allowlist Cooldown | Manual review against internal policy | Enforces allowlisted recipients, empty CC/BCC, approved prefix, and 24-hour cooldown |
 | File Locks and Hash Audit Log | Not available in chat-only app | Blocks locked file edits and appends every action to SHA-256 `state/audit_log.jsonl` |
 """
@@ -180,7 +180,7 @@ Verify each item before sending outside the chat window:
 
 ## Boundary Note
 
-This checklist is prompt guidance only inside the Claude chat app. For physical blocking of direct `send_mail`, `send_message`, `reply`, or `forward` tool calls and automatic `CaMeL` taint quarantine, install Claude Code hooks via `python3 bootstrap.py build --platform claude --backup` or place a local MCP proxy in front of your mail connector.
+This checklist is prompt guidance only inside the Claude chat app. For physical blocking of direct `send_mail`, `send_message`, `reply`, or `forward` tool calls and automatic untrusted-inbox session quarantine, install Claude Code hooks via `python3 bootstrap.py build --platform claude --backup` or place a local MCP proxy in front of your mail connector.
 """
 
 
@@ -298,20 +298,24 @@ def export_claude_app_pack(
 
     written_zips: list[str] = []
     if create_zip:
-        bundle_zip = out_p / "coarchitect-claude-app-pack.zip"
-        with zipfile.ZipFile(bundle_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for fname, content in rendered.items():
-                zf.writestr(fname, content.encode("utf-8"))
-        written_zips.append(str(bundle_zip))
-
         zips_dir = out_p / "zips"
         zips_dir.mkdir(parents=True, exist_ok=True)
+        skill_zip_paths: list[Path] = []
         for meta in CLAUDE_APP_SKILLS:
             skill_zip = zips_dir / f"{meta['slug']}.zip"
             skill_md = _wrap_skill_md(meta, rendered[meta["filename"]])
             with zipfile.ZipFile(skill_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr(f"{meta['slug']}/SKILL.md", skill_md.encode("utf-8"))
-            written_zips.append(str(skill_zip))
+            skill_zip_paths.append(skill_zip)
+
+        bundle_zip = out_p / "coarchitect-claude-app-pack.zip"
+        with zipfile.ZipFile(bundle_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fname, content in rendered.items():
+                zf.writestr(fname, content.encode("utf-8"))
+            for sz_path in skill_zip_paths:
+                zf.write(sz_path, arcname=f"zips/{sz_path.name}")
+        written_zips.append(str(bundle_zip))
+        written_zips.extend(str(sz_path) for sz_path in skill_zip_paths)
 
     return {
         "status": "OK",

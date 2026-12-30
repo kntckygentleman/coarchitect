@@ -22,7 +22,11 @@ from kernel.audit_chain import (  # noqa: E402, F401
     _record_pre_hash, _update_epistemic_manifest, append_locked_audit_entry, compute_entry_hash,
     prune_inactive_conv_reads, prune_staged_replies, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
-from kernel.cli import dispatch_hook_cli  # noqa: E402, F401
+from kernel.cli import (  # noqa: E402, F401
+    dispatch_hook_cli,
+    handle_user_prompt_submit,
+    resolve_effective_user_input,
+)
 from kernel.constants import (  # noqa: E402, F401
     ACCOUNTLESS_KORTEX_TOOLS, AI_DISCLAIMER_HARD_RE, ALL_WORKSPACE_NAMES, ANY_DEBUG_MODE_RE,
     APPROVAL_ID_RE, AUDIT_LOG_PATH, BANNED_LEGACY_SUBAGENT_MODELS, BANNED_SLOP_TERMS_RE,
@@ -34,7 +38,7 @@ from kernel.constants import (  # noqa: E402, F401
     FENCE_BLOCK_RE, GCAL_MUTATE_RE, GDRIVE_MUTATE_RE, GENESIS_HASH, GMAIL_MUTATE_RE,
     GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE, HIDDEN_UNICODE_RE, HOST_CONFIG_LOCKED_REL_PATHS,
     HUMAN_ESCALATION_SUPPRESSION_RE, INBOUND_INJECTION_UNICODE_RE, ISO_DATETIME_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS, KORTEX_OCC_TOOLS,
-    KORTEX_UUID_LABELS, LOCAL_TZ_NAME, MAX_AUDIT_LOG_BYTES, MAX_BAK_SEGMENTS, MAX_EXTERNAL_LOOKUPS,
+    KORTEX_UUID_LABELS, LOCAL_TZ_NAME, MANDATORY_PROTECTED_REL_PATHS, MAX_AUDIT_LOG_BYTES, MAX_BAK_SEGMENTS, MAX_EXTERNAL_LOOKUPS,
     MAX_SECURITY_INCIDENTS, MD_FENCE_BLOCK_RE, MD_INLINE_CODE_RE, MECHANICAL_CHECK_ROLE_RE,
     MECHANICAL_CHECK_TAG_RE, OPERATOR_INHERIT_AUTH_RE, PHONE_REDACT_RE, PSEUDO_WEIGHT_RE,
     QUICK_ADD_REDACT_RE, REQUIRED_PERSONA_MARKERS, ROBUST_TECH_EXEMPT_RE, SECRET_FLAG_REDACT_RE,
@@ -68,7 +72,7 @@ from kernel.security_and_locks import (  # noqa: E402, F401
     _strip_markdown_code, _user_input_authorizes_command, _user_input_confirms_single_staged_sms,
     apply_kortex_defaults, bold_colon_bullet_violation, file_sha256_and_size, git_head_short,
     lint_inbound_response_payload, lint_markdown_slop, lint_security_payload, normalize_hook_payload, normalize_kortex_bulk_ops,
-    simulate_edit_file,
+    should_check_stored_injection, simulate_edit_file,
 )
 
 

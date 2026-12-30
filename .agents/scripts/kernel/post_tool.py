@@ -10,6 +10,7 @@ from typing import Any
 
 from .audit_chain import (
     _atomic_stamp_state_cache_date,
+    _load_epistemic_manifest,
     _pop_pre_hash,
     _update_epistemic_manifest,
     append_locked_audit_entry,
@@ -25,6 +26,7 @@ from .constants import (
 )
 from .mail_connector_gate import is_inbound_mail_connector_read
 from .outbound_gate import _scan_shell_text, parse_outbound_comms_shell
+from .cli import resolve_effective_user_input
 from .security_and_locks import (
     _classify_command,
     _classify_exogenous_lookup,
@@ -300,11 +302,15 @@ def handle_post_tool_use(
                 error_str = f"exit code {fb_m.group(1)}"
     status = f"ERROR: {error_str[:160]}" if error_str else "OK"
 
+    conv_id = str(payload.get("conversationId") or "local")[:12]
     last_user_input = (payload.get("lastUserInput") or "").lstrip()
+    if not last_user_input:
+        last_user_input = resolve_effective_user_input(
+            payload, _load_epistemic_manifest(manifest_path), conv_id
+        ).lstrip()
     user_input_sha = (
         hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16] if last_user_input else "empty"
     )
-    conv_id = str(payload.get("conversationId") or "local")[:12]
     ancestor_cids = tuple(
         dict.fromkeys(
             cid

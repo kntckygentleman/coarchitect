@@ -24,6 +24,7 @@ if str(_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPT_DIR))
 
 from core_hooks import (  # noqa: E402
+    MANDATORY_PROTECTED_REL_PATHS,
     audit_state_files,
     bold_colon_bullet_violation,
     dispatch_hook_cli,
@@ -32,10 +33,12 @@ from core_hooks import (  # noqa: E402
     evaluate_pre_invocation_jit,
     evaluate_unverified_code_edit_stop_backstop,
     handle_post_tool_use as _core_handle_post_tool_use,
+    handle_user_prompt_submit as _core_handle_user_prompt_submit,
     lint_markdown_slop,
     lint_security_payload,
     normalize_hook_payload,
     resolve_workspace_root,
+    should_check_stored_injection,
 )
 
 WORKSPACE_ROOT = resolve_workspace_root(__file__)
@@ -44,11 +47,15 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     "SYSTEM_PROMPT.md",
     "AGENTS.md",
     "CLAUDE.md",
+    "CLAUDE.local.md",
     "GEMINI.md",
     ".claude/settings.json",
+    ".claude/settings.local.json",
     ".cursor/rules/coarchitect.mdc",
     "state/workspace_config.json",
     "state/model_registry.json",
+    "state/epistemic_manifest.json",
+    "state/epistemic_manifest.json.lock",
     ".agents/hooks.json",
     ".agents/rules/human-voice.md",
     ".agents/rules/company-style.md",
@@ -221,7 +228,7 @@ def _auto_sync_state_hydration_if_needed(payload: dict[str, Any], ws_root: str) 
         + sp_p.read_text(encoding="utf-8", errors="replace").strip()
         + "\n"
     )
-    if lint_markdown_slop(".agents/rules/state-hydration.md", hydration_md) is None:
+    if lint_markdown_slop(".agents/rules/state-hydration.md", hydration_md, workspace_root=ws_root) is None:
         out_p = Path(ws_root) / ".agents" / "rules" / "state-hydration.md"
         out_p.parent.mkdir(parents=True, exist_ok=True)
         tmp_p = out_p.with_suffix(".md.tmp")
@@ -231,7 +238,10 @@ def _auto_sync_state_hydration_if_needed(payload: dict[str, Any], ws_root: str) 
 
 def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     cfg = load_workspace_config(WORKSPACE_ROOT)
-    rel_list = tuple(str(x) for x in (cfg.get("locked_rel_paths") or FALLBACK_LOCKED_REL_PATHS))
+    rel_list = tuple(dict.fromkeys(
+        tuple(str(x) for x in (cfg.get("locked_rel_paths") or FALLBACK_LOCKED_REL_PATHS))
+        + MANDATORY_PROTECTED_REL_PATHS
+    ))
     locked_paths = {
         os.path.normcase(os.path.realpath(os.path.join(WORKSPACE_ROOT, *rel.split("/"))))
         for rel in rel_list
@@ -246,6 +256,13 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
         default_notebook_id=str(cfg.get("default_notebook_id") or ""),
         ssot_protected_paths=_resolve_ssot_protected_paths(cfg),
         tz_name=cfg.get("timezone"),
+    )
+
+
+def handle_user_prompt_submit(payload: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_workspace_config(WORKSPACE_ROOT)
+    return _core_handle_user_prompt_submit(
+        payload, workspace_root=WORKSPACE_ROOT, tz_name=cfg.get("timezone")
     )
 
 
@@ -398,8 +415,8 @@ def check_files(
             if pat.search(text):
                 violations.append(f"{rel_posix}: embedded {label} detected.")
 
-        is_state_cache = rel_posix.startswith("state/")
-        sec_err = lint_security_payload(rel_posix, text, check_stored_injection=is_state_cache)
+        check_inj = should_check_stored_injection(rel_posix, ws_root)
+        sec_err = lint_security_payload(rel_posix, text, check_stored_injection=check_inj)
         if sec_err:
             violations.append(f"{rel_posix}: {sec_err}")
 
@@ -468,6 +485,7 @@ def main() -> None:
         session_handler=handle_session_start,
         pre_invocation_handler=handle_pre_invocation,
         stop_handler=handle_stop,
+        user_prompt_handler=handle_user_prompt_submit,
         tz_name=cfg.get("timezone"),
     )
 

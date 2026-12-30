@@ -134,3 +134,202 @@ def _extract_gate_id(reason: str) -> str:
     head = re.sub(r"\([^)]*\)", "", head).strip()
     slug = re.sub(r"[^A-Za-z0-9]+", "_", head).strip("_").upper()
     return slug[:64] or "PRE_TOOL_DENY"
+
+
+def evaluate_swarm_and_subagent_slot_gate(
+    tool_name: str,
+    args: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    workspace_root: str,
+    in_debug_mode: bool,
+    any_debug_mode_re: re.Pattern[str],
+    banned_legacy: tuple[str, ...] | frozenset[str] | set[str],
+    valid_sub_models: tuple[str, ...] | frozenset[str] | set[str],
+    builtin_media_types: tuple[str, ...] | frozenset[str] | set[str],
+    is_banned_fn: Any = None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Validate swarm and invoke_subagent model tiering and debug-header escalation.
+
+    Returns (decision_dict_or_None, should_sync_child_taint).
+    """
+    banned_check = is_banned_fn if callable(is_banned_fn) else _is_banned_model
+
+    if tool_name == "swarm":
+        sw_action = str(args.get("action") or "").strip().lower()
+        sw_brief_raw = str(args.get("brief") or "")
+        sw_name_raw = str(args.get("name") or "")
+        if (any_debug_mode_re.search(sw_brief_raw) or any_debug_mode_re.search(sw_name_raw)) and not in_debug_mode:
+            return (
+                {
+                    "decision": "deny",
+                    "reason": (
+                        "Subagent Privilege-Escalation Gate: 'swarm' cannot inject a "
+                        "'[... Debug Mode]' header when the parent session is not in debug mode."
+                    ),
+                },
+                False,
+            )
+        if sw_action in ("add", "model"):
+            registry = _load_model_registry(workspace_root)
+            sw_model = str(args.get("model") or "").strip().lower()
+            sw_name = sw_name_raw.strip().lower()
+            sw_brief = sw_brief_raw.lower()
+            is_sw_worker = (
+                bool(re.search(r"(?:^|[-_])(?:worker|triage|scanner|digest)(?:$|[-_])", sw_name))
+                or "[round_2_diff]" in sw_brief
+            )
+            slot0_allowed = {
+                str(m).strip().lower()
+                for m in ((registry.get("slots") or {}).get("slot_0_mechanical") or {}).get("allowed") or ()
+            }
+            slot0_default = _resolve_slot_model("slot_0_mechanical", registry)
+            allowed_set = _all_allowed_models(registry)
+            if sw_model:
+                if banned_check(sw_model, registry) or sw_model not in allowed_set:
+                    return (
+                        {
+                            "decision": "deny",
+                            "reason": (
+                                f"Swarm Model Tiering Gate: Model {sw_model!r} is banned or not registered in "
+                                "state/model_registry.json."
+                            ),
+                        },
+                        False,
+                    )
+                if is_sw_worker and slot0_allowed and sw_model not in slot0_allowed:
+                    return (
+                        {
+                            "decision": "deny",
+                            "reason": (
+                                f"Swarm Model Tiering Gate: Worker '{sw_name}' must use slot_0_mechanical "
+                                f"('{slot0_default}'), not {sw_model!r}."
+                            ),
+                        },
+                        False,
+                    )
+            elif is_sw_worker:
+                parent_model = str(payload.get("modelName") or "").strip()
+                if _classify_model_slot(parent_model, registry) != "slot_0_mechanical":
+                    return (
+                        {
+                            "decision": "deny",
+                            "reason": (
+                                f"Swarm Model Tiering Gate: Worker '{sw_name}' omitted 'model' on non-slot_0 parent "
+                                f"({parent_model or 'unset'}); pass model='{slot0_default}'."
+                            ),
+                        },
+                        False,
+                    )
+        return None, False
+
+    if tool_name == "invoke_subagent":
+        sub_model_raw = str(args.get("Model") or "").strip()
+        sub_model = sub_model_raw.lower()
+        claude_model = str(args.get("_claude_model") or "").strip().lower()
+        sub_type = str(args.get("TypeName") or "").strip().lower()
+        sub_role = str(args.get("Role") or "").strip()
+        sub_prompt = str(args.get("Prompt") or "").strip()
+        if (any_debug_mode_re.search(sub_prompt) or any_debug_mode_re.search(sub_role)) and not in_debug_mode:
+            return (
+                {
+                    "decision": "deny",
+                    "reason": (
+                        "Subagent Privilege-Escalation Gate: 'invoke_subagent' cannot inject a "
+                        "'[... Debug Mode]' header when the parent session is not in debug mode."
+                    ),
+                },
+                False,
+            )
+        registry = _load_model_registry(workspace_root)
+        slot0_default = _resolve_slot_model("slot_0_mechanical", registry)
+        if claude_model:
+            if banned_check(claude_model, registry):
+                return (
+                    {
+                        "decision": "deny",
+                        "reason": (
+                            f"Subagent Model Tiering Gate: Legacy model {claude_model!r} is banned; "
+                            "route workers to slot_0_mechanical ('haiku') and panels to slot_1_workhorse ('sonnet')."
+                        ),
+                    },
+                    False,
+                )
+            claude_norm = claude_model[len("models/") :] if claude_model.startswith("models/") else claude_model
+            allowed_set = _all_allowed_models(registry)
+            if claude_norm not in allowed_set:
+                return (
+                    {
+                        "decision": "deny",
+                        "reason": (
+                            f"Subagent Model Tiering Gate: Model {claude_model!r} is banned or not registered "
+                            "in state/model_registry.json."
+                        ),
+                    },
+                    False,
+                )
+            if sub_type in ("sms-triage-worker", "comms-triage-worker") or re.search(
+                r"(?:^|[-_])(?:worker|triage|scanner|digest)(?:$|[-_])", sub_type
+            ):
+                slot0_allowed = {
+                    (s[len("models/") :] if s.startswith("models/") else s)
+                    for s in (
+                        str(m).strip().lower()
+                        for m in ((registry.get("slots") or {}).get("slot_0_mechanical") or {}).get("allowed") or ()
+                    )
+                }
+                if slot0_allowed and claude_norm not in slot0_allowed:
+                    return (
+                        {
+                            "decision": "deny",
+                            "reason": (
+                                f"Subagent Model Tiering Gate: Worker '{sub_type}' must use slot_0_mechanical "
+                                f"('{slot0_default}'), not {claude_model!r}."
+                            ),
+                        },
+                        False,
+                    )
+            return None, True
+
+        browser_flash_rewrite = sub_type == "browser" and sub_model == "flash"
+        if not browser_flash_rewrite and (sub_model in banned_legacy or banned_check(sub_model, registry)):
+            return (
+                {
+                    "decision": "deny",
+                    "reason": (
+                        f"Subagent Model Tiering Gate: Legacy model alias {sub_model_raw!r} is banned "
+                        f"(use Model='inherit' on active slot parents, or dispatch workers via swarm pinned to '{slot0_default}')."
+                    ),
+                },
+                False,
+            )
+        parent_model = str(payload.get("modelName") or "").strip()
+        if banned_check(parent_model, registry):
+            return (
+                {
+                    "decision": "deny",
+                    "reason": (
+                        f"Subagent Model Tiering Gate: Parent model {parent_model!r} matches a banned legacy pattern. "
+                        "Switch to an active slot before dispatching subagents."
+                    ),
+                },
+                False,
+            )
+        if sub_type == "browser" and sub_model in ("", "inherit", "flash"):
+            return {"decision": "allow", "overwrite": {"Model": _format_subagent_model_label(slot0_default)}}, True
+        if sub_type in builtin_media_types and sub_model in ("", "inherit"):
+            return {"decision": "allow"}, True
+        if sub_model not in valid_sub_models:
+            return (
+                {
+                    "decision": "deny",
+                    "reason": (
+                        f"Subagent Model Tiering Gate: 'invoke_subagent' requires Model='inherit' "
+                        f"(received {sub_model_raw!r}); dispatch explicit cross-tier workers via swarm pinned to '{slot0_default}'."
+                    ),
+                },
+                False,
+            )
+        return None, True
+
+    return None, False

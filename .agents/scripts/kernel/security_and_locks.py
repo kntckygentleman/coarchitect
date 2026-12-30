@@ -270,6 +270,40 @@ def _is_pure_self_observer_command(cmd: str) -> bool:
     return bool(SELF_OBSERVER_ANCHORED_RE.match(cmd.strip()))
 
 
+_CRITICAL_BASENAME_LOCKS = frozenset({
+    "epistemic_manifest.json", "epistemic_manifest.json.lock", "settings.local.json",
+    "CLAUDE.local.md", "workspace_config.json", "model_registry.json",
+    "outbound_allowlist.json", "mcp_tool_pins.json",
+})
+_PROTECTED_DIR_DELETE_RE = re.compile(
+    r"(?:\b(?:rm|mv|del|Remove-Item)\b[^;&|\n]*(?:^|[\s'\"/])(?:state|\.claude)(?:/|$|[\s'\"])"
+    r"|\bfind\b[^;&|\n]*(?:^|[\s'\"/])(?:state|\.claude)(?:/|$|[\s'\"])[^;&|\n]*-delete\b"
+    r"|shutil\.rmtree\s*\([^)]*['\"][^'\"]*(?:state|\.claude)(?:/|['\"]))",
+    re.IGNORECASE,
+)
+
+
+def should_check_stored_injection(target_path: str, workspace_root: str) -> bool:
+    """Enable stored prompt-injection checks on state, Vault, SSOT, and non-exempt Markdown files."""
+    if not target_path:
+        return False
+    norm_low = target_path.replace("\\", "/").lower()
+    if _classify_file_target(target_path, workspace_root) == "STATE_CACHE":
+        return True
+    if "/vault/" in norm_low or norm_low.startswith("vault/") or "/ssot/" in norm_low or norm_low.startswith("ssot/"):
+        return True
+    if not norm_low.endswith((".md", ".mdc")) or os.path.basename(norm_low) == "human-voice.md":
+        return False
+    try:
+        ws_real = os.path.realpath(workspace_root)
+        cand = os.path.expanduser(target_path)
+        abs_p = cand if os.path.isabs(cand) else os.path.join(ws_real, cand)
+        rel = os.path.relpath(os.path.realpath(abs_p), ws_real).replace("\\", "/").lower()
+    except ValueError:
+        rel = norm_low.lstrip("/")
+    return not (rel.startswith("tests/") or "/tests/" in f"/{rel}" or "/fixtures/" in f"/{rel}")
+
+
 def _shell_targets_locked_path(cmd: str, locked_rel_paths: tuple[str, ...]) -> str | None:
     norm_cmd = re.sub(r"\\\r?\n\s*", " ", cmd).replace("\\", "/")
     if re.search(r"\biterate_stage\.py['\"]?\s+apply\b", norm_cmd):
@@ -289,26 +323,32 @@ def _shell_targets_locked_path(cmd: str, locked_rel_paths: tuple[str, ...]) -> s
     )
     stripped = BENIGN_REDIRECT_RE.sub(" ", norm_cmd)
     scan_text = SECRET_FLAG_REDACT_RE.sub(r"\1REDACTED_ARG", stripped)
+    dir_m = _PROTECTED_DIR_DELETE_RE.search(scan_text)
+    if dir_m:
+        return "state/.claude directory"
     is_inline_eval = bool(
         re.search(r"\b(?:python3?(?:\.\d+)?\s+-c|py\s+-3\s+-c|sh\s+-c|bash\s+-c|zsh\s+-c|pwsh\s+-c)\b|<<", scan_text)
     )
     for rel in locked_rel_paths:
+        base_name = os.path.basename(rel)
         esc = re.escape(rel)
-        base_esc = re.escape(os.path.basename(rel))
-        pat = rf"(?:['\"]?[^\s;|&'\"]*/)?{esc}['\"]?"
+        base_esc = re.escape(base_name)
+        match_base = ("/" not in rel) or (base_name in _CRITICAL_BASENAME_LOCKS)
+        alt_pat = rf"(?:{esc}|{base_esc})" if match_base else esc
+        pat = rf"(?:['\"]?[^\s;|&'\"]*/)?{alt_pat}['\"]?(?=$|[\s;,|&\n'\"\)])"
         if re.search(rf"(?:>>?|(?<!-)\btee\b(?:\s+-a)?)\s*{pat}", scan_text):
             return rel
         if re.search(
-            rf"\b(?:sed\s+-i|perl\s+-i|patch|rm|del|mv|move|cp|copy|dd|install|rsync|ln|truncate|Set-Content|Add-Content|Out-File|Remove-Item)\b[^;&|\n]*{pat}",
+            rf"\b(?:sed\s+-i|perl\s+-i|patch|git\s+(?:checkout|restore|clean)|rm|unlink|del|mv|move|cp|copy|dd|install|rsync|ln|truncate|Set-Content|Add-Content|Out-File|Remove-Item)\b[^;&|\n]*{pat}",
             scan_text,
             re.IGNORECASE,
         ):
             return rel
-        if is_inline_eval and (rel in scan_text or os.path.basename(rel) in scan_text):
+        if is_inline_eval and (rel in scan_text or (match_base and base_name in scan_text)):
             if re.search(
-                r"(?:shutil\.copy\w*|os\.replace|os\.rename|os\.remove|os\.unlink|\.write_text|\.write_bytes|open\([^)]*['\"][rwa+]*[wa+]['\"])",
+                r"(?:shutil\.(?:copy\w*|move|rmtree)|os\.(?:replace|rename|remove|unlink|truncate)|\.unlink\s*\(|json\.dump\s*\(|\.write_text|\.write_bytes|open\([^)]*['\"][rwa+]*[wa+]['\"])",
                 scan_text,
-            ) and re.search(rf"(?:{esc}|{base_esc})", scan_text):
+            ) and re.search(alt_pat, scan_text):
                 return rel
     return None
 
@@ -452,6 +492,9 @@ def normalize_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     if "conversationId" not in out and "session_id" in out:
         out["conversationId"] = out.get("session_id")
+    out["_has_explicit_user_input"] = any(
+        k in out and out[k] is not None for k in ("lastUserInput", "prompt", "last_user_message", "user_prompt")
+    )
     if "lastUserInput" not in out:
         for key in ("prompt", "last_user_message", "user_prompt"):
             if key in out and out[key] is not None:

@@ -13,6 +13,7 @@ from .audit_chain import (
     _load_epistemic_manifest, _record_pre_hash, _sync_child_taint_if_changed,
     append_locked_audit_entry, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
+from .cli import resolve_effective_user_input
 from .mail_connector_gate import evaluate_mail_connector_pre_tool_gate
 from .outbound_gate import (
     check_audit_log_shell_locks,
@@ -24,18 +25,17 @@ from .constants import (
     EPISTEMIC_CLEAR_FLAG_RE, EXFIL_AND_SLOPSQUAT_CMD_RE, GCAL_MUTATE_RE,
     GMAIL_OUTBOUND_SEND_OR_DESTRUCTIVE_RE, HOST_CONFIG_LOCKED_REL_PATHS,
     HUMAN_ESCALATION_SUPPRESSION_RE, KORTEX_BULK_SUPPORTED_TOOLS, KORTEX_MUTATION_TOOLS,
-    KORTEX_OCC_TOOLS, SHELL_SECRET_FILE_RE, VALID_SUBAGENT_MODELS,
-    _all_allowed_models, _classify_model_slot, _format_subagent_model_label,
-    _is_banned_model, _load_model_registry, _path_is_within, _resolve_slot_model,
-    facade_attr, now_local,
+    KORTEX_OCC_TOOLS, MANDATORY_PROTECTED_REL_PATHS, SHELL_SECRET_FILE_RE, VALID_SUBAGENT_MODELS,
+    _is_banned_model, _load_model_registry, _path_is_within,
+    evaluate_swarm_and_subagent_slot_gate, facade_attr, now_local,
 )
 from .root_intent import check_pre_tool_root_intent, record_pre_tool_denial_from_payload
 from .security_and_locks import (
-    _check_secret_path, _classify_file_target, _count_markdown_slop_hits,
+    _check_secret_path, _count_markdown_slop_hits,
     _extract_file_mutation_text, _gcal_targets_shared_calendar, _load_registered_state_caps,
     _resolve_rel_for_anti_wirehead, _shell_targets_locked_path, _user_input_authorizes_command,
     apply_kortex_defaults, lint_markdown_slop, lint_security_payload, normalize_hook_payload,
-    normalize_kortex_bulk_ops, simulate_edit_file,
+    normalize_kortex_bulk_ops, should_check_stored_injection, simulate_edit_file,
 )
 
 
@@ -125,14 +125,14 @@ def _evaluate_base_pre_tool_use_core(
     tz_name: str | None = None,
 ) -> dict[str, Any]:
     payload = normalize_hook_payload(payload)
+    eff_locked_rel = tuple(dict.fromkeys(tuple(locked_rel_paths) + MANDATORY_PROTECTED_REL_PATHS))
+    eff_locked_paths = set(locked_paths) | {
+        os.path.normcase(os.path.realpath(os.path.join(workspace_root, *rel.split("/"))))
+        for rel in MANDATORY_PROTECTED_REL_PATHS
+    }
     tool_call = payload.get("toolCall") or {}
     tool_name = str(tool_call.get("name") or "")
     args = tool_call.get("args") or {}
-    last_user_input = (payload.get("lastUserInput") or "").lstrip()
-    in_debug_mode = bool(debug_phrase) and last_user_input.lower().startswith(debug_phrase.lower())
-    user_input_sha = (
-        hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16] if last_user_input else "empty"
-    )
     conv_id = str(payload.get("conversationId") or "local")[:12]
     step_idx = payload.get("stepIdx")
     manifest_path = resolve_manifest_path(workspace_root)
@@ -140,6 +140,17 @@ def _evaluate_base_pre_tool_use_core(
 
     load_manifest_fn = facade_attr("_load_epistemic_manifest", _load_epistemic_manifest)
     auth_cmd_fn = facade_attr("_user_input_authorizes_command", _user_input_authorizes_command)
+
+    last_user_input = (payload.get("lastUserInput") or "").lstrip()
+    if not last_user_input:
+        last_user_input = resolve_effective_user_input(
+            payload, load_manifest_fn(manifest_path), conv_id
+        ).lstrip()
+        payload["lastUserInput"] = last_user_input
+    in_debug_mode = bool(debug_phrase) and last_user_input.lower().startswith(debug_phrase.lower())
+    user_input_sha = (
+        hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16] if last_user_input else "empty"
+    )
 
     if tool_name == "read_file":
         target_path = str(args.get("Path") or "")
@@ -182,8 +193,23 @@ def _evaluate_base_pre_tool_use_core(
                             f"are blocked unless '{debug_phrase}' is active."
                         ),
                     }
+            claude_home_locked = {
+                os.path.normcase(os.path.realpath(os.path.abspath(os.path.expanduser(p))))
+                for p in ("~/.claude/settings.json", "~/.claude/settings.local.json", "~/.claude/CLAUDE.md")
+            }
+            if (
+                os.path.normcase(abs_target) in claude_home_locked
+                or os.path.normcase(resolved) in claude_home_locked
+            ) and not in_debug_mode:
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Host Config Lock: Direct file mutations to '{os.path.basename(target_path)}' "
+                        f"inside '~/.claude' are blocked unless '{debug_phrase}' is active."
+                    ),
+                }
             norm_resolved = os.path.normcase(resolved)
-            if norm_resolved in locked_paths and not in_debug_mode:
+            if norm_resolved in eff_locked_paths and not in_debug_mode:
                 return {
                     "decision": "deny",
                     "reason": (
@@ -211,7 +237,7 @@ def _evaluate_base_pre_tool_use_core(
                     }
 
             body_text = _extract_file_mutation_text(args)
-            is_state_cache = _classify_file_target(target_path, workspace_root) == "STATE_CACHE"
+            check_inj = should_check_stored_injection(target_path, workspace_root)
             registered_caps = _load_registered_state_caps(workspace_root)
             if norm_resolved in registered_caps and not in_debug_mode:
                 st_label, max_lines, max_bytes = registered_caps[norm_resolved]
@@ -275,7 +301,7 @@ def _evaluate_base_pre_tool_use_core(
                 sec_err = lint_security_payload(
                     os.path.basename(target_path),
                     body_text,
-                    check_stored_injection=is_state_cache,
+                    check_stored_injection=check_inj,
                 )
                 if sec_err:
                     return {"decision": "deny", "reason": sec_err}
@@ -297,7 +323,7 @@ def _evaluate_base_pre_tool_use_core(
                                 sim_sec_err = lint_security_payload(
                                     os.path.basename(target_path),
                                     sim_text,
-                                    check_stored_injection=is_state_cache,
+                                    check_stored_injection=check_inj,
                                 )
                                 if sim_sec_err:
                                     return {"decision": "deny", "reason": sim_sec_err}
@@ -399,12 +425,25 @@ def _evaluate_base_pre_tool_use_core(
                     f"inside '~/.gemini/config'. Requires '{debug_phrase}'."
                 ),
             }
+        claude_home_hit = (
+            _shell_targets_locked_path(cmd_line, ("settings.json", "settings.local.json", "CLAUDE.md"))
+            if ".claude/" in cmd_line.replace("\\", "/") and ("~" in cmd_line or "$HOME" in cmd_line or os.path.expanduser("~/.claude") in cmd_line)
+            else None
+        )
+        if claude_home_hit and not in_debug_mode:
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Host Config Lock (Shell Guard): Command appears to mutate '{claude_home_hit}' "
+                    f"inside '~/.claude'. Requires '{debug_phrase}'."
+                ),
+            }
         audit_lock_err = check_audit_log_shell_locks(
             cmd_line, last_user_input, in_debug_mode, debug_phrase, EPISTEMIC_CLEAR_FLAG_RE, auth_cmd_fn
         )
         if audit_lock_err is not None:
             return audit_lock_err
-        locked_hit = _shell_targets_locked_path(cmd_line, locked_rel_paths)
+        locked_hit = _shell_targets_locked_path(cmd_line, eff_locked_rel)
         if locked_hit and not in_debug_mode:
             return {
                 "decision": "deny",
@@ -502,6 +541,8 @@ def _evaluate_base_pre_tool_use_core(
         workspace_root=workspace_root, manifest_path=manifest_path,
         audit_log_path=os.path.join(workspace_root, "state", "audit_log.jsonl"),
         conv_id=conv_id, step_idx=step_idx, now_dt=now_local(tz_name),
+        last_user_input=last_user_input, user_input_sha=user_input_sha,
+        auth_cmd_fn=auth_cmd_fn, manifest_loader=load_manifest_fn,
         manifest_updater=update_epistemic_manifest_atomic,
         audit_logger=lambda p, e: append_locked_audit_entry(p, e, tz_name=tz_name),
     )
@@ -615,157 +656,21 @@ def _evaluate_base_pre_tool_use_core(
                 ),
             }
 
-    if tool_name == "swarm":
-        sw_action = str(args.get("action") or "").strip().lower()
-        sw_brief_raw = str(args.get("brief") or "")
-        sw_name_raw = str(args.get("name") or "")
-        if (ANY_DEBUG_MODE_RE.search(sw_brief_raw) or ANY_DEBUG_MODE_RE.search(sw_name_raw)) and not in_debug_mode:
-            return {
-                "decision": "deny",
-                "reason": (
-                    "Subagent Privilege-Escalation Gate: 'swarm' cannot inject a "
-                    "'[... Debug Mode]' header when the parent session is not in debug mode."
-                ),
-            }
-        if sw_action in ("add", "model"):
-            registry = _load_model_registry(workspace_root)
-            is_banned_fn = facade_attr("_is_banned_model", _is_banned_model)
-            sw_model = str(args.get("model") or "").strip().lower()
-            sw_name = sw_name_raw.strip().lower()
-            sw_brief = sw_brief_raw.lower()
-            is_sw_worker = (
-                bool(re.search(r"(?:^|[-_])(?:worker|triage|scanner|digest)(?:$|[-_])", sw_name))
-                or "[round_2_diff]" in sw_brief
-            )
-            slot0_allowed = {
-                str(m).strip().lower()
-                for m in ((registry.get("slots") or {}).get("slot_0_mechanical") or {}).get("allowed") or ()
-            }
-            slot0_default = _resolve_slot_model("slot_0_mechanical", registry)
-            allowed_set = _all_allowed_models(registry)
-            if sw_model:
-                if is_banned_fn(sw_model, registry) or sw_model not in allowed_set:
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Swarm Model Tiering Gate: Model {sw_model!r} is banned or not registered in "
-                            "state/model_registry.json."
-                        ),
-                    }
-                if is_sw_worker and slot0_allowed and sw_model not in slot0_allowed:
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Swarm Model Tiering Gate: Worker '{sw_name}' must use slot_0_mechanical "
-                            f"('{slot0_default}'), not {sw_model!r}."
-                        ),
-                    }
-            elif is_sw_worker:
-                parent_model = str(payload.get("modelName") or "").strip()
-                if _classify_model_slot(parent_model, registry) != "slot_0_mechanical":
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Swarm Model Tiering Gate: Worker '{sw_name}' omitted 'model' on non-slot_0 parent "
-                            f"({parent_model or 'unset'}); pass model='{slot0_default}'."
-                        ),
-                    }
-
-    if tool_name == "invoke_subagent":
-        sub_model_raw = str(args.get("Model") or "").strip()
-        sub_model = sub_model_raw.lower()
-        claude_model = str(args.get("_claude_model") or "").strip().lower()
-        sub_type = str(args.get("TypeName") or "").strip().lower()
-        sub_role = str(args.get("Role") or "").strip()
-        sub_prompt = str(args.get("Prompt") or "").strip()
-        if (ANY_DEBUG_MODE_RE.search(sub_prompt) or ANY_DEBUG_MODE_RE.search(sub_role)) and not in_debug_mode:
-            return {
-                "decision": "deny",
-                "reason": (
-                    "Subagent Privilege-Escalation Gate: 'invoke_subagent' cannot inject a "
-                    "'[... Debug Mode]' header when the parent session is not in debug mode."
-                ),
-            }
-        registry = _load_model_registry(workspace_root)
-        slot0_default = _resolve_slot_model("slot_0_mechanical", registry)
-        banned_legacy = facade_attr("BANNED_LEGACY_SUBAGENT_MODELS", BANNED_LEGACY_SUBAGENT_MODELS)
-        is_banned_fn = facade_attr("_is_banned_model", _is_banned_model)
-        valid_sub_models = facade_attr("VALID_SUBAGENT_MODELS", VALID_SUBAGENT_MODELS)
-
-        if claude_model:
-            if is_banned_fn(claude_model, registry):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: Legacy model {claude_model!r} is banned; "
-                        "route workers to slot_0_mechanical ('haiku') and panels to slot_1_workhorse ('sonnet')."
-                    ),
-                }
-            claude_norm = claude_model[len("models/") :] if claude_model.startswith("models/") else claude_model
-            allowed_set = _all_allowed_models(registry)
-            if claude_norm not in allowed_set:
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: Model {claude_model!r} is banned or not registered "
-                        "in state/model_registry.json."
-                    ),
-                }
-            if sub_type in ("sms-triage-worker", "comms-triage-worker") or re.search(
-                r"(?:^|[-_])(?:worker|triage|scanner|digest)(?:$|[-_])", sub_type
-            ):
-                slot0_allowed = {
-                    (s[len("models/") :] if s.startswith("models/") else s)
-                    for s in (
-                        str(m).strip().lower()
-                        for m in ((registry.get("slots") or {}).get("slot_0_mechanical") or {}).get("allowed") or ()
-                    )
-                }
-                if slot0_allowed and claude_norm not in slot0_allowed:
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Subagent Model Tiering Gate: Worker '{sub_type}' must use slot_0_mechanical "
-                            f"('{slot0_default}'), not {claude_model!r}."
-                        ),
-                    }
-        else:
-            browser_flash_rewrite = sub_type == "browser" and sub_model == "flash"
-            if not browser_flash_rewrite and (sub_model in banned_legacy or is_banned_fn(sub_model, registry)):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: Legacy model alias {sub_model_raw!r} is banned "
-                        f"(use Model='inherit' on active slot parents, or dispatch workers via swarm pinned to '{slot0_default}')."
-                    ),
-                }
-            parent_model = str(payload.get("modelName") or "").strip()
-            if is_banned_fn(parent_model, registry):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: Parent model {parent_model!r} matches a banned legacy pattern. "
-                        "Switch to an active slot before dispatching subagents."
-                    ),
-                }
-            if sub_type == "browser" and sub_model in ("", "inherit", "flash"):
-                m_sub = load_manifest_fn(manifest_path)
-                _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
-                return {"decision": "allow", "overwrite": {"Model": _format_subagent_model_label(slot0_default)}}
-            if sub_type in BUILTIN_MEDIA_SUBAGENT_TYPES and sub_model in ("", "inherit"):
-                m_sub = load_manifest_fn(manifest_path)
-                _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
-                return {"decision": "allow"}
-            if sub_model not in valid_sub_models:
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Subagent Model Tiering Gate: 'invoke_subagent' requires Model='inherit' "
-                        f"(received {sub_model_raw!r}); dispatch explicit cross-tier workers via swarm pinned to '{slot0_default}'."
-                    ),
-                }
+    slot_res, sync_child_taint = evaluate_swarm_and_subagent_slot_gate(
+        tool_name, args, payload,
+        workspace_root=workspace_root,
+        in_debug_mode=in_debug_mode,
+        any_debug_mode_re=ANY_DEBUG_MODE_RE,
+        banned_legacy=facade_attr("BANNED_LEGACY_SUBAGENT_MODELS", BANNED_LEGACY_SUBAGENT_MODELS),
+        valid_sub_models=facade_attr("VALID_SUBAGENT_MODELS", VALID_SUBAGENT_MODELS),
+        builtin_media_types=BUILTIN_MEDIA_SUBAGENT_TYPES,
+        is_banned_fn=facade_attr("_is_banned_model", _is_banned_model),
+    )
+    if sync_child_taint:
         m_sub = load_manifest_fn(manifest_path)
         _sync_child_taint_if_changed(m_sub, manifest_path, conv_id, _resolve_active_taint(m_sub, conv_id, payload, user_input_sha)[0], tz_name=tz_name)
+    if slot_res is not None:
+        return slot_res
 
     if tool_name == "run_workflow":
         m_wf = load_manifest_fn(manifest_path)

@@ -13,7 +13,13 @@ import time
 from typing import Any
 
 import anti_wirehead
-from core_hooks import bold_colon_bullet_violation, lint_markdown_slop, now_local
+from core_hooks import (
+    bold_colon_bullet_violation,
+    lint_markdown_slop,
+    lint_security_payload,
+    now_local,
+    should_check_stored_injection,
+)
 from workspace_hooks import load_workspace_config
 
 from .common import _ws_root
@@ -159,6 +165,12 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
             md_p = Path(root) / fn
             rel = md_p.relative_to(ws_dir).as_posix()
             txt = md_p.read_text(encoding="utf-8", errors="ignore")
+            sec_err = lint_security_payload(
+                rel, txt, check_stored_injection=should_check_stored_injection(rel, ws_dir)
+            )
+            if sec_err:
+                voice_ok = False
+                violations.append(f"{rel}: {sec_err}")
             if fn != "human-voice.md":
                 lint_tgt = "AGENTS_PROMPT.md" if fn == "AGENTS.md" else rel
                 err = lint_markdown_slop(lint_tgt, txt, workspace_root=ws_dir)

@@ -16,8 +16,13 @@ BLOCKED_WORKFLOW_IMPORTS = frozenset({
     "urllib", "http", "socket", "ssl", "ftplib", "smtplib", "xmlrpc",
     "requests", "httpx", "aiohttp", "subprocess", "pty", "ctypes", "cffi",
     "webbrowser", "importlib", "runpy", "code", "multiprocessing",
+    "posix", "nt", "_posixsubprocess",
 })
-BLOCKED_WORKFLOW_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
+BLOCKED_WORKFLOW_BUILTINS = frozenset({"eval", "exec", "compile", "__import__", "vars"})
+BLOCKED_REFLECTION_ATTRS = frozenset({
+    "__dict__", "__builtins__", "__globals__", "__subclasses__",
+    "__code__", "__getattribute__", "__bases__",
+})
 BLOCKED_OS_EXEC_ATTRS = frozenset({
     "system", "popen", "fork", "forkpty", "execl", "execle", "execlp",
     "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle",
@@ -88,11 +93,20 @@ def inspect_workflow_ast(
     str_bindings: dict[str, set[str]] = {}
     dict_model_bindings: dict[str, set[str]] = {}
     unresolved_vars: set[str] = set()
+    os_aliases: set[str] = {"os", "posix", "nt"}
     func_defs: dict[str, ast.AST] = {}
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             func_defs[node.name] = node
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in ("os", "posix", "nt") and alias.asname:
+                    os_aliases.add(alias.asname)
         elif isinstance(node, ast.Assign):
+            if isinstance(node.value, ast.Name) and node.value.id in os_aliases:
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        os_aliases.add(tgt.id)
             _record_binding(node, str_bindings, dict_model_bindings, unresolved_vars)
 
     budgeted_node_ids: set[int] = set()
@@ -138,12 +152,38 @@ def inspect_workflow_ast(
                     if alias.name in BLOCKED_OS_EXEC_ATTRS:
                         blocked_calls.append(f"os.{alias.name}")
             continue
+        if isinstance(node, ast.Attribute):
+            if node.attr in BLOCKED_REFLECTION_ATTRS:
+                blocked_calls.append(f"dunder:{node.attr}")
+            elif node.attr in BLOCKED_OS_EXEC_ATTRS:
+                blocked_calls.append(f"os.{node.attr}")
+            continue
+        if isinstance(node, ast.Subscript):
+            if isinstance(node.value, ast.Call) and _call_name(node.value) in ("globals", "locals", "vars"):
+                blocked_calls.append(f"{_call_name(node.value)}()[...]")
+            continue
         if not isinstance(node, ast.Call):
             continue
         if isinstance(node.func, ast.Name) and node.func.id in BLOCKED_WORKFLOW_BUILTINS:
             blocked_calls.append(node.func.id)
-        elif isinstance(node.func, ast.Attribute) and node.func.attr in BLOCKED_OS_EXEC_ATTRS:
-            blocked_calls.append(f"os.{node.func.attr}")
+        elif _call_name(node) == "attrgetter":
+            blocked_calls.append("attrgetter")
+        elif _call_name(node) == "getattr":
+            if len(node.args) < 2:
+                blocked_calls.append("getattr:<dynamic>")
+            else:
+                obj_node, attr_node = node.args[0], node.args[1]
+                is_os_obj = (
+                    (isinstance(obj_node, ast.Name) and obj_node.id in (os_aliases | {"builtins", "__builtins__"}))
+                    or (isinstance(obj_node, ast.Subscript) and isinstance(obj_node.value, ast.Attribute) and obj_node.value.attr == "modules")
+                    or (isinstance(obj_node, ast.Call) and isinstance(obj_node.func, ast.Attribute) and obj_node.func.attr == "get" and isinstance(obj_node.func.value, ast.Attribute) and obj_node.func.value.attr == "modules")
+                )
+                if is_os_obj:
+                    blocked_calls.append("getattr:os")
+                elif not (isinstance(attr_node, ast.Constant) and isinstance(attr_node.value, str)):
+                    blocked_calls.append("getattr:<dynamic>")
+                elif attr_node.value.startswith("__") or attr_node.value in BLOCKED_OS_EXEC_ATTRS or attr_node.value in BLOCKED_WORKFLOW_BUILTINS:
+                    blocked_calls.append(f"getattr:{attr_node.value}")
         fn_name = _call_name(node)
         if fn_name == "parallel":
             has_parallel = True

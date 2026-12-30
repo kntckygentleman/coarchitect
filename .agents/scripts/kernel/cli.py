@@ -2,14 +2,119 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 from typing import Any, Callable
 
-from .audit_chain import append_locked_audit_entry
-from .constants import _extract_gate_id, now_local
+from .audit_chain import append_locked_audit_entry, resolve_manifest_path, update_epistemic_manifest_atomic
+from .constants import SECRET_FLAG_REDACT_RE, _extract_gate_id, now_local
 from .security_and_locks import _redact_command, git_head_short, normalize_hook_payload
+
+
+def _extract_latest_user_prompt_from_transcript(transcript_path: str) -> str:
+    if not transcript_path or not os.path.isfile(transcript_path):
+        return ""
+    try:
+        with open(transcript_path, "rb") as tf:
+            tf.seek(0, os.SEEK_END)
+            end = tf.tell()
+            tf.seek(max(0, end - 65536))
+            raw_lines = tf.read().decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for line in reversed(raw_lines):
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            obj = json.loads(s)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        st_type = str(obj.get("type") or "")
+        if st_type == "USER_INPUT":
+            val = str(obj.get("content") or "").strip()
+            if val:
+                return val
+        elif st_type == "user" and not obj.get("isMeta"):
+            msg = obj.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else obj.get("content")
+            if isinstance(content, str) and content.strip():
+                return content.strip()
+            if isinstance(content, list):
+                parts = [str(b["text"]).strip() for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+                joined = "\n".join(p for p in parts if p)
+                if joined:
+                    return joined
+    return ""
+
+
+def resolve_effective_user_input(
+    payload: dict[str, Any], m_data: dict[str, Any] | None, conv_id: str,
+) -> str:
+    """Resolve current human prompt from payload, transcript_path fallback, or manifest cache."""
+    explicit = str(payload.get("lastUserInput") or "")
+    if payload.get("_has_explicit_user_input") or explicit.strip():
+        return explicit
+    tr_prompt = _extract_latest_user_prompt_from_transcript(
+        str(payload.get("transcript_path") or payload.get("transcriptPath") or "")
+    )
+    if tr_prompt:
+        return tr_prompt
+    if isinstance(m_data, dict):
+        cached = ((m_data.get("conv_reads") or {}).get(conv_id) or {}).get("last_user_prompt")
+        if isinstance(cached, str) and cached:
+            return cached
+    return ""
+
+
+def handle_user_prompt_submit(
+    payload: dict[str, Any], *, workspace_root: str, tz_name: str | None = None,
+) -> dict[str, Any]:
+    """Record current turn prompt provenance in epistemic_manifest.json for Claude Code."""
+    norm = normalize_hook_payload(payload)
+    conv_id = str(norm.get("conversationId") or "local")[:12]
+    raw_prompt = str(norm.get("lastUserInput") or norm.get("prompt") or "")
+    if not raw_prompt.strip():
+        raw_prompt = _extract_latest_user_prompt_from_transcript(
+            str(norm.get("transcript_path") or norm.get("transcriptPath") or "")
+        )
+    trimmed = raw_prompt.lstrip()
+    prompt_sha = hashlib.sha256(trimmed.encode("utf-8")).hexdigest()[:16] if trimmed else "empty"
+    sanitized = SECRET_FLAG_REDACT_RE.sub(r"\1[REDACTED]", raw_prompt)[:4000]
+    try:
+        ts_iso = now_local(tz_name).isoformat(timespec="seconds")
+
+        def _save_prompt(data: dict[str, Any]) -> None:
+            data["last_user_input_sha256"] = prompt_sha
+            data["updated_at"] = ts_iso
+            c_entry = data.setdefault("conv_reads", {}).setdefault(conv_id, {
+                "ssot_paths": [], "gcal_scopes": [], "kortex_uuids": [],
+                "external_tiers": [], "taint_sources": [], "runtime_conformance": False,
+            })
+            prev_ts = c_entry.get("taint_sources") or []
+            if (
+                prev_ts and not c_entry.get("taint_inherited")
+                and c_entry.get("taint_user_input_sha256") not in (None, "", prompt_sha)
+                and prompt_sha != "empty"
+            ):
+                kept = [t for t in prev_ts if t == "INJECTION_DETECTED_IN_RESPONSE"]
+                c_entry["taint_sources"] = kept
+                if not kept:
+                    c_entry.pop("tainted_at", None)
+                    c_entry.pop("taint_user_input_sha256", None)
+            c_entry["last_user_prompt"] = sanitized
+            c_entry["last_user_input_sha256"] = prompt_sha
+            c_entry["last_user_prompt_ts"] = ts_iso
+            c_entry["updated_at"] = ts_iso
+
+        update_epistemic_manifest_atomic(resolve_manifest_path(workspace_root), _save_prompt)
+    except Exception:
+        pass
+    return {}
 
 
 def dispatch_hook_cli(
@@ -20,6 +125,7 @@ def dispatch_hook_cli(
     session_handler: Callable[[dict[str, Any]], dict[str, Any]],
     pre_invocation_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     stop_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    user_prompt_handler: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     tz_name: str | None = None,
 ) -> None:
     event_name = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -126,14 +232,39 @@ def dispatch_hook_cli(
                 sys.stderr.write(reason_txt + "\n")
                 sys.stderr.flush()
                 exit_code = 2
-        elif is_claude and isinstance(out, dict) and out.get("decision") == "allow":
-            out = {
-                **out,
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "allow",
-                },
-            }
+        elif is_claude:
+            overwrite = out.get("overwrite") if isinstance(out, dict) else None
+            if isinstance(overwrite, dict) and isinstance(overwrite.get("Arguments"), dict):
+                out = {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "updatedInput": overwrite["Arguments"],
+                    }
+                }
+            else:
+                # Pass through silently so Claude Code retains its native approval prompt.
+                sys.stdout.flush()
+                return
+    elif event_name == "UserPromptSubmit":
+        if parse_err is not None:
+            out = {}
+        else:
+            try:
+                if user_prompt_handler is not None:
+                    out = user_prompt_handler(payload)
+                else:
+                    out = handle_user_prompt_submit(payload, workspace_root=workspace_root, tz_name=tz_name)
+            except Exception as exc:
+                try:
+                    os.makedirs(os.path.dirname(err_log_path), exist_ok=True)
+                    with open(err_log_path, "a", encoding="utf-8") as ef:
+                        ef.write(f"[{now_local(tz_name).isoformat()}] UserPromptSubmit error: {exc}\n")
+                except OSError:
+                    pass
+                out = {}
+        if is_claude and not out:
+            sys.stdout.flush()
+            return
     elif event_name == "PostToolUse":
         out = post_handler(payload)
     elif event_name == "PreInvocation":

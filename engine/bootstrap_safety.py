@@ -17,6 +17,9 @@ _IGNORED_NAMES = frozenset({"__pycache__", ".DS_Store", "Thumbs.db"})
 _IGNORED_SUFFIXES = (".pyc", ".pyo")
 _BACKUP_DIR_NAME = ".coarchitect_backup"
 _PROMPT_FILES = frozenset({"CLAUDE.md", "AGENTS.md", "GEMINI.md", "SYSTEM_PROMPT.md"})
+PRESERVED_EXTERNAL_SYNC_REL_PATHS = frozenset({
+    ".agents/scripts/kernel/policy/outbound_allowlist.json",
+})
 
 
 def _read_text_safe(path: Path) -> str:
@@ -215,6 +218,95 @@ def detect_bootstrap_conflicts(
     return sorted(conflicts)
 
 
+def _has_symlink_component(target_dir: Path, rel_posix: str) -> bool:
+    cur = target_dir
+    parts = [p for p in _norm_rel_posix(rel_posix).split("/") if p]
+    for part in parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def detect_bootstrap_hazards(
+    target_dir: Path,
+    *,
+    planned_writes: dict[str, str],
+    install_git_hook: bool = False,
+) -> dict[str, list[str]]:
+    """Detect symlinked targets (live or dangling) and invalid-JSON .claude/settings.json."""
+    resolved_target = target_dir.resolve()
+    check_rels = set(_norm_rel_posix(r) for r in planned_writes)
+    check_rels.update({
+        ".agents/rules/company-style.md",
+        ".agents/scripts/kernel/policy/outbound_allowlist.json",
+        ".gitignore",
+        "CLAUDE.md",
+        "GEMINI.md",
+    })
+    if install_git_hook:
+        check_rels.add(".git/hooks/pre-commit")
+    symlinks = sorted(rel for rel in check_rels if _has_symlink_component(resolved_target, rel))
+    invalid_json: list[str] = []
+    if ".claude/settings.json" in planned_writes and ".claude/settings.json" not in symlinks:
+        settings_p = resolved_target / ".claude" / "settings.json"
+        if settings_p.is_file():
+            raw = _read_text_safe(settings_p)
+            if raw.strip():
+                try:
+                    parsed = json.loads(raw)
+                    if not isinstance(parsed, dict):
+                        invalid_json.append(".claude/settings.json")
+                except (json.JSONDecodeError, ValueError):
+                    invalid_json.append(".claude/settings.json")
+    return {"symlinks": symlinks, "invalid_json": invalid_json}
+
+
+def format_hazard_refusal_message(target_dir: Path, preflight: dict[str, Any]) -> str:
+    """Format an actionable refusal message for symlink or invalid-JSON hazards."""
+    status = str(preflight.get("status") or "")
+    if status == "SYMLINK_REFUSED":
+        lines = [f"Bootstrap refused symlinked target(s) in '{target_dir}' (never writes through symlinks):"]
+        for rel_p in preflight.get("symlinks") or []:
+            lines.append(f"  - {rel_p}")
+        lines.append("Replace the symlink with a regular file or remove it before running bootstrap.py build.")
+        return "\n".join(lines) + "\n"
+    if status == "INVALID_SETTINGS_JSON":
+        lines = [f"Bootstrap refused to overwrite invalid JSON in '{target_dir}':"]
+        for rel_p in preflight.get("invalid_json") or []:
+            lines.append(f"  - {rel_p}")
+        lines.append("Fix the JSON syntax error so existing permissions and env settings are preserved, then re-run.")
+        return "\n".join(lines) + "\n"
+    return format_conflict_refusal_message(target_dir, list(preflight.get("conflicts") or []))
+
+
+def ensure_target_gitignore_entries(target_dir: Path) -> bool:
+    """Ensure target .gitignore excludes .coarchitect_backup/ (and secrets when newly created)."""
+    gi_p = target_dir / ".gitignore"
+    if gi_p.is_symlink():
+        return False
+    existing = _read_text_safe(gi_p) if gi_p.is_file() else ""
+    entries = {
+        ln.strip().strip("/")
+        for ln in existing.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    }
+    needed: list[str] = []
+    if not gi_p.is_file():
+        for req in (".env", ".mcp.json", ".coarchitect_backup/"):
+            if req.strip("/") not in entries:
+                needed.append(req)
+    elif ".coarchitect_backup" not in entries:
+        needed.append(".coarchitect_backup/")
+    if not needed:
+        return False
+    prefix = existing
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    gi_p.write_text(prefix + "\n".join(needed) + "\n", encoding="utf-8")
+    return True
+
+
 def evaluate_bootstrap_preflight(
     target_dir: Path,
     *,
@@ -224,7 +316,26 @@ def evaluate_bootstrap_preflight(
     backup: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Fail closed when pre-existing non-Co-Architect conflicts exist without --backup or --force."""
+    """Fail closed on symlinks, invalid settings JSON, or pre-existing conflicts without --backup/--force."""
+    hazards = detect_bootstrap_hazards(
+        target_dir,
+        planned_writes=planned_writes,
+        install_git_hook=install_git_hook,
+    )
+    if hazards["symlinks"]:
+        return {
+            "ok": False,
+            "status": "SYMLINK_REFUSED",
+            "symlinks": hazards["symlinks"],
+            "conflicts": [],
+        }
+    if hazards["invalid_json"]:
+        return {
+            "ok": False,
+            "status": "INVALID_SETTINGS_JSON",
+            "invalid_json": hazards["invalid_json"],
+            "conflicts": [],
+        }
     conflicts = detect_bootstrap_conflicts(
         target_dir,
         starter_root=starter_root,
@@ -283,12 +394,14 @@ def _strip_coarchitect_hooks_from_groups(groups: Any) -> list[Any]:
 def merge_claude_settings_json(existing_raw: str, coarchitect_raw: str) -> str:
     """Merge Co-Architect hooks into an existing .claude/settings.json preserving user config."""
     coarch_obj = json.loads(coarchitect_raw)
+    if not (existing_raw or "").strip():
+        return coarchitect_raw
     try:
         existing_obj = json.loads(existing_raw)
-    except Exception:
-        return coarchitect_raw
+    except Exception as exc:
+        raise ValueError(f"Existing .claude/settings.json is invalid JSON: {exc}") from exc
     if not isinstance(existing_obj, dict):
-        return coarchitect_raw
+        raise ValueError("Existing .claude/settings.json must decode to a JSON object.")
 
     merged: dict[str, Any] = copy.deepcopy(existing_obj)
     existing_hooks = merged.get("hooks")
@@ -322,7 +435,10 @@ def _collect_external_sync_pairs(starter_root: Path, target_dir: Path) -> list[t
                     if _is_ignored_artifact(sf):
                         continue
                     rel_p = sf.relative_to(starter_root).as_posix()
-                    pairs.append((sf, target_dir / rel_p, rel_p))
+                    dst_p = target_dir / rel_p
+                    if rel_p in PRESERVED_EXTERNAL_SYNC_REL_PATHS and dst_p.is_file() and not dst_p.is_symlink():
+                        continue
+                    pairs.append((sf, dst_p, rel_p))
     src_reg = starter_root / "state" / "model_registry.json"
     if src_reg.is_file():
         pairs.append((src_reg, target_dir / "state" / "model_registry.json", "state/model_registry.json"))
@@ -385,7 +501,12 @@ def snapshot_files_for_backup(
         src_p = resolved_target / rel_p
         dst_p = backup_dir / rel_p
         dst_p.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_p, dst_p)
+        if src_p.is_symlink():
+            if dst_p.is_symlink() or dst_p.exists():
+                dst_p.unlink()
+            os.symlink(os.readlink(src_p), dst_p)
+        else:
+            shutil.copy2(src_p, dst_p)
         backed_up.append(rel_p)
     return backup_dir, backed_up
 

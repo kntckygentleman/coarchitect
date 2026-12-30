@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 from typing import Any
 
@@ -182,16 +181,51 @@ def _normalize_target_rel(target_path: str, workspace_root: str | None) -> str:
     if not raw:
         return ""
     norm_raw = raw.replace("\\", "/")
+    is_abs = os.path.isabs(raw) or norm_raw.startswith("/") or bool(re.match(r"^[A-Za-z]:/", norm_raw))
     if workspace_root:
         try:
             ws_real = os.path.realpath(workspace_root)
-            cand = raw if os.path.isabs(raw) else os.path.join(ws_real, raw)
+            cand = raw if is_abs else os.path.join(ws_real, raw)
             rel = os.path.relpath(os.path.realpath(cand), ws_real).replace("\\", "/")
-            if rel != ".." and not rel.startswith("../"):
-                return _clean_path_pattern(rel)
+            if rel in ("", ".", "..") or rel.startswith("../"):
+                return ""
+            return _clean_path_pattern(rel)
         except ValueError:
-            pass
-    return _clean_path_pattern(norm_raw)
+            return ""
+    if is_abs:
+        return ""
+    cleaned = _clean_path_pattern(norm_raw)
+    if cleaned in ("", ".", "..") or cleaned.startswith("../"):
+        return ""
+    return cleaned
+
+
+def _anchored_posix_glob_match(rel: str, pat: str) -> bool:
+    """Compile a workspace-root-anchored POSIX glob (* stays inside one directory segment)."""
+    i = 0
+    n = len(pat)
+    parts: list[str] = ["^"]
+    while i < n:
+        ch = pat[i]
+        if ch == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                i += 2
+                if i < n and pat[i] == "/":
+                    parts.append("(?:.+/)?")
+                    i += 1
+                else:
+                    parts.append(".*")
+            else:
+                parts.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(ch))
+            i += 1
+    parts.append("$")
+    return bool(re.match("".join(parts), rel))
 
 
 def is_path_voice_exempt(
@@ -199,13 +233,12 @@ def is_path_voice_exempt(
     workspace_root: str | None,
     exempt_paths: tuple[str, ...] | list[str],
 ) -> bool:
-    """Return True when target_path matches any configured prose-style exemption glob."""
+    """Return True when target_path matches any workspace-anchored prose-style exemption glob."""
     if not exempt_paths:
         return False
     rel = _normalize_target_rel(target_path, workspace_root)
     if not rel:
         return False
-    pure_rel = PurePosixPath(rel)
     for raw_pat in exempt_paths:
         pat = _clean_path_pattern(raw_pat)
         if not pat:
@@ -214,14 +247,8 @@ def is_path_voice_exempt(
             prefix = pat[:-3].rstrip("/")
             if not prefix or rel == prefix or rel.startswith(prefix + "/"):
                 return True
-        elif fnmatch.fnmatch(rel, pat):
+        elif _anchored_posix_glob_match(rel, pat):
             return True
-        else:
-            try:
-                if pure_rel.match(pat):
-                    return True
-            except ValueError:
-                continue
     return False
 
 

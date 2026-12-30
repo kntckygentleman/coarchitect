@@ -29,6 +29,7 @@ except ImportError:
 from .model_slots import (  # noqa: F401
     _all_allowed_models, _classify_model_slot, _extract_gate_id,
     _format_subagent_model_label, _is_banned_model, _load_model_registry, _resolve_slot_model,
+    evaluate_swarm_and_subagent_slot_gate,
 )
 from .patterns import (  # noqa: F401
     AI_DISCLAIMER_HARD_RE, ANY_DEBUG_MODE_RE, APPROVAL_ID_RE, APPROVAL_ID_TOKEN_PAT,
@@ -82,6 +83,13 @@ KORTEX_BULK_SUPPORTED_TOOLS: set[str] = set(_SECURITY["kortex_bulk_supported_too
 KORTEX_OCC_TOOLS: tuple[str, ...] = tuple(_SECURITY["kortex_occ_tools"])
 KORTEX_MUTATION_TOOLS: set[str] = set(_SECURITY["kortex_mutation_tools"])
 HOST_CONFIG_LOCKED_REL_PATHS: tuple[str, ...] = tuple(_SECURITY["host_config_locked_rel_paths"])
+MANDATORY_PROTECTED_REL_PATHS: tuple[str, ...] = (
+    "state/epistemic_manifest.json",
+    "state/epistemic_manifest.json.lock",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    "CLAUDE.local.md",
+)
 EXOGENOUS_LOOKUP_TOOLS: set[str] = set(_SECURITY["exogenous_lookup_tools"])
 TIER_1_SPEC_DOMAINS: tuple[str, ...] = tuple(_SECURITY["tier_1_spec_domains"])
 TIER_2_PRACTITIONER_DOMAINS: tuple[str, ...] = tuple(_SECURITY["tier_2_practitioner_domains"])
