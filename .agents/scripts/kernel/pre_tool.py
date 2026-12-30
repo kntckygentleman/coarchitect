@@ -13,7 +13,7 @@ from .audit_chain import (
     _load_epistemic_manifest, _record_pre_hash, _sync_child_taint_if_changed,
     append_locked_audit_entry, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
-from .cli import resolve_effective_user_input
+from .cli import resolve_effective_user_input, user_input_is_authoritative
 from .mail_connector_gate import evaluate_mail_connector_pre_tool_gate
 from .outbound_gate import (
     check_audit_log_shell_locks,
@@ -142,12 +142,17 @@ def _evaluate_base_pre_tool_use_core(
     auth_cmd_fn = facade_attr("_user_input_authorizes_command", _user_input_authorizes_command)
 
     last_user_input = (payload.get("lastUserInput") or "").lstrip()
+    prompt_trusted = True
     if not last_user_input:
         last_user_input = resolve_effective_user_input(
             payload, load_manifest_fn(manifest_path), conv_id
         ).lstrip()
-        payload["lastUserInput"] = last_user_input
-    in_debug_mode = bool(debug_phrase) and last_user_input.lower().startswith(debug_phrase.lower())
+        prompt_trusted = user_input_is_authoritative(payload)
+        if prompt_trusted:
+            payload["lastUserInput"] = last_user_input
+    # transcript_path fallback text never activates debug mode or authorizes RPL/command tokens.
+    auth_input = last_user_input if prompt_trusted else ""
+    in_debug_mode = bool(debug_phrase) and auth_input.lower().startswith(debug_phrase.lower())
     user_input_sha = (
         hashlib.sha256(last_user_input.encode("utf-8")).hexdigest()[:16] if last_user_input else "empty"
     )
@@ -439,7 +444,7 @@ def _evaluate_base_pre_tool_use_core(
                 ),
             }
         audit_lock_err = check_audit_log_shell_locks(
-            cmd_line, last_user_input, in_debug_mode, debug_phrase, EPISTEMIC_CLEAR_FLAG_RE, auth_cmd_fn
+            cmd_line, auth_input, in_debug_mode, debug_phrase, EPISTEMIC_CLEAR_FLAG_RE, auth_cmd_fn
         )
         if audit_lock_err is not None:
             return audit_lock_err
@@ -474,7 +479,7 @@ def _evaluate_base_pre_tool_use_core(
             cmd_line=cmd_line,
             manifest_path=manifest_path,
             user_input_sha=user_input_sha,
-            last_user_input=last_user_input,
+            last_user_input=auth_input,
             in_debug_mode=in_debug_mode,
             tz_name=tz_name,
             load_manifest_fn=load_manifest_fn,
@@ -513,7 +518,7 @@ def _evaluate_base_pre_tool_use_core(
                 load_manifest_fn(manifest_path), conv_id, payload, user_input_sha
             )
             matched_bin = re.sub(r"\s+", " ", exfil_m.group(1).strip().lower()).rstrip("(").strip()
-            if active_taint and not auth_cmd_fn(last_user_input, matched_bin):
+            if active_taint and not auth_cmd_fn(auth_input, matched_bin):
                 return {
                     "decision": "deny",
                     "reason": (
@@ -541,7 +546,7 @@ def _evaluate_base_pre_tool_use_core(
         workspace_root=workspace_root, manifest_path=manifest_path,
         audit_log_path=os.path.join(workspace_root, "state", "audit_log.jsonl"),
         conv_id=conv_id, step_idx=step_idx, now_dt=now_local(tz_name),
-        last_user_input=last_user_input, user_input_sha=user_input_sha,
+        last_user_input=auth_input, user_input_sha=user_input_sha,
         auth_cmd_fn=auth_cmd_fn, manifest_loader=load_manifest_fn,
         manifest_updater=update_epistemic_manifest_atomic,
         audit_logger=lambda p, e: append_locked_audit_entry(p, e, tz_name=tz_name),

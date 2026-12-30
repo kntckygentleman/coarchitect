@@ -13,7 +13,22 @@ from .constants import SECRET_FLAG_REDACT_RE, _extract_gate_id, now_local
 from .security_and_locks import _redact_command, git_head_short, normalize_hook_payload
 
 
+_UPS_SOURCE = "user_prompt_submit"
+_TRANSCRIPT_SOURCE = "transcript_fallback"
+_SYNTHETIC_FLAG_KEYS = ("isMeta", "isCompactSummary", "isSidechain", "isVisibleInTranscriptOnly")
+_SYNTHETIC_PROMPT_PREFIXES = (
+    "this session is being continued from a previous conversation",
+    "<local-command-", "<command-name>", "<command-message>", "caveat: the messages below were generated",
+    "[request interrupted by user",
+)
+
+
+def _is_synthetic_prompt_text(text: str) -> bool:
+    return text.strip().lower().startswith(_SYNTHETIC_PROMPT_PREFIXES)
+
+
 def _extract_latest_user_prompt_from_transcript(transcript_path: str) -> str:
+    """Return the newest real human turn, skipping meta, compaction, sidechain, and transcript-only entries."""
     if not transcript_path or not os.path.isfile(transcript_path):
         return ""
     try:
@@ -32,43 +47,67 @@ def _extract_latest_user_prompt_from_transcript(transcript_path: str) -> str:
             obj = json.loads(s)
         except json.JSONDecodeError:
             continue
-        if not isinstance(obj, dict):
+        if not isinstance(obj, dict) or any(obj.get(k) for k in _SYNTHETIC_FLAG_KEYS):
+            continue
+        msg = obj.get("message")
+        if isinstance(msg, dict) and (any(msg.get(k) for k in _SYNTHETIC_FLAG_KEYS) or msg.get("role") not in (None, "user")):
             continue
         st_type = str(obj.get("type") or "")
         if st_type == "USER_INPUT":
             val = str(obj.get("content") or "").strip()
-            if val:
-                return val
-        elif st_type == "user" and not obj.get("isMeta"):
-            msg = obj.get("message")
+        elif st_type == "user":
             content = msg.get("content") if isinstance(msg, dict) else obj.get("content")
-            if isinstance(content, str) and content.strip():
-                return content.strip()
             if isinstance(content, list):
+                if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                    continue
                 parts = [str(b["text"]).strip() for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
-                joined = "\n".join(p for p in parts if p)
-                if joined:
-                    return joined
+                val = "\n".join(p for p in parts if p)
+            else:
+                val = content.strip() if isinstance(content, str) else ""
+        else:
+            continue
+        if val and not _is_synthetic_prompt_text(val):
+            return val
     return ""
+
+
+def _ups_recorded_prompt(m_data: dict[str, Any] | None, conv_id: str) -> str | None:
+    """Return the UserPromptSubmit-recorded prompt for this session, or None when no real turn record exists."""
+    if not isinstance(m_data, dict):
+        return None
+    c_entry = (m_data.get("conv_reads") or {}).get(conv_id)
+    if not isinstance(c_entry, dict) or c_entry.get("last_user_prompt_source") != _UPS_SOURCE:
+        return None
+    cached = c_entry.get("last_user_prompt")
+    return cached if isinstance(cached, str) else None
 
 
 def resolve_effective_user_input(
     payload: dict[str, Any], m_data: dict[str, Any] | None, conv_id: str,
 ) -> str:
-    """Resolve current human prompt from payload, transcript_path fallback, or manifest cache."""
+    """Resolve the human prompt: explicit payload, then UserPromptSubmit record, then untrusted transcript fallback.
+
+    Sets payload['_user_input_source'] so callers can refuse to let transcript_path text activate
+    debug mode or authorize RPL-xxxxxx sends.
+    """
     explicit = str(payload.get("lastUserInput") or "")
     if payload.get("_has_explicit_user_input") or explicit.strip():
+        payload["_user_input_source"] = "explicit"
         return explicit
+    ups_prompt = _ups_recorded_prompt(m_data, conv_id)
+    if ups_prompt is not None:
+        payload["_user_input_source"] = _UPS_SOURCE
+        return ups_prompt
     tr_prompt = _extract_latest_user_prompt_from_transcript(
         str(payload.get("transcript_path") or payload.get("transcriptPath") or "")
     )
-    if tr_prompt:
-        return tr_prompt
-    if isinstance(m_data, dict):
-        cached = ((m_data.get("conv_reads") or {}).get(conv_id) or {}).get("last_user_prompt")
-        if isinstance(cached, str) and cached:
-            return cached
-    return ""
+    payload["_user_input_source"] = _TRANSCRIPT_SOURCE if tr_prompt else "none"
+    return tr_prompt
+
+
+def user_input_is_authoritative(payload: dict[str, Any]) -> bool:
+    """True unless the resolved prompt came from the untrusted transcript_path fallback."""
+    return payload.get("_user_input_source") != _TRANSCRIPT_SOURCE
 
 
 def handle_user_prompt_submit(
@@ -78,10 +117,12 @@ def handle_user_prompt_submit(
     norm = normalize_hook_payload(payload)
     conv_id = str(norm.get("conversationId") or "local")[:12]
     raw_prompt = str(norm.get("lastUserInput") or norm.get("prompt") or "")
+    prompt_source = _UPS_SOURCE
     if not raw_prompt.strip():
         raw_prompt = _extract_latest_user_prompt_from_transcript(
             str(norm.get("transcript_path") or norm.get("transcriptPath") or "")
         )
+        prompt_source = _TRANSCRIPT_SOURCE
     trimmed = raw_prompt.lstrip()
     prompt_sha = hashlib.sha256(trimmed.encode("utf-8")).hexdigest()[:16] if trimmed else "empty"
     sanitized = SECRET_FLAG_REDACT_RE.sub(r"\1[REDACTED]", raw_prompt)[:4000]
@@ -107,6 +148,7 @@ def handle_user_prompt_submit(
                     c_entry.pop("tainted_at", None)
                     c_entry.pop("taint_user_input_sha256", None)
             c_entry["last_user_prompt"] = sanitized
+            c_entry["last_user_prompt_source"] = prompt_source
             c_entry["last_user_input_sha256"] = prompt_sha
             c_entry["last_user_prompt_ts"] = ts_iso
             c_entry["updated_at"] = ts_iso

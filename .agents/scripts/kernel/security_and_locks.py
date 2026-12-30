@@ -276,15 +276,46 @@ _CRITICAL_BASENAME_LOCKS = frozenset({
     "outbound_allowlist.json", "mcp_tool_pins.json",
 })
 _PROTECTED_DIR_DELETE_RE = re.compile(
-    r"(?:\b(?:rm|mv|del|Remove-Item)\b[^;&|\n]*(?:^|[\s'\"/])(?:state|\.claude)(?:/|$|[\s'\"])"
+    r"(?:\b(?:rm|rmdir|mv|move|rename|unlink|del|Remove-Item|Rename-Item|Move-Item)\b[^;&|\n]*(?:^|[\s'\"/])(?:state|\.claude)(?:/|$|[\s'\"])"
     r"|\bfind\b[^;&|\n]*(?:^|[\s'\"/])(?:state|\.claude)(?:/|$|[\s'\"])[^;&|\n]*-delete\b"
     r"|shutil\.rmtree\s*\([^)]*['\"][^'\"]*(?:state|\.claude)(?:/|['\"]))",
     re.IGNORECASE,
 )
+_INLINE_DESTRUCTIVE_CALL_RE = re.compile(
+    r"(?:shutil\.(?:move|rmtree)|os\.(?:replace|rename|renames|remove|removedirs|rmdir|unlink|truncate)"
+    r"|\.(?:unlink|rename|rmdir)\s*\(|\b(?:rm|rmdir|mv|unlink|truncate)\s)"
+)
+_INLINE_STATE_TOKEN_RE = re.compile(r"(?:^|[\s'\"/])(?:state|\.claude)(?:/|['\"]|$)")
+
+
+def _git_clean_hits_protected(scan_text: str) -> bool:
+    """True for non-dry-run git clean that is repo-wide, uses -x/-X, or names state/.claude."""
+    for m in re.finditer(r"\bgit\b(?:\s+-[Cc]\s+\S+|\s+--?[\w-]+(?:=\S+)?)*\s+clean\b([^;&|\n]*)", scan_text):
+        toks = [t.strip("'\"") for t in m.group(1).split()]
+        short_flags = "".join(t[1:] for t in toks if t.startswith("-") and not t.startswith("--"))
+        if "n" in short_flags or "--dry-run" in toks:
+            continue
+        paths = [t for t in toks if t and not t.startswith("-")]
+        if (
+            "x" in short_flags.lower() or not paths
+            or any(re.match(r"^(?:\./)?(?:state|\.claude)(?:/|$)|^\.{1,2}/?$|^/", p) for p in paths)
+        ):
+            return True
+    return False
+
+
+def _inline_eval_hits_state_manifest(scan_text: str) -> bool:
+    """Catch inline python/shell removals of state/ or the manifest, including string-concatenated paths."""
+    joined = re.sub(r"['\"]\s*\+\s*['\"]", "", scan_text)
+    joined = re.sub(r"(?<=[\w./-])(?:''|\"\")(?=[\w./-])", "", joined)
+    if not _INLINE_DESTRUCTIVE_CALL_RE.search(joined):
+        return False
+    low = joined.lower()
+    return bool(_INLINE_STATE_TOKEN_RE.search(joined)) or ("epistemic" in low and "manifest" in low)
 
 
 def should_check_stored_injection(target_path: str, workspace_root: str) -> bool:
-    """Enable stored prompt-injection checks on state, Vault, SSOT, and non-exempt Markdown files."""
+    """Enable stored prompt-injection checks on state, Vault, SSOT, and non-exempt .md/.mdc/.mdx/.txt files."""
     if not target_path:
         return False
     norm_low = target_path.replace("\\", "/").lower()
@@ -292,7 +323,7 @@ def should_check_stored_injection(target_path: str, workspace_root: str) -> bool
         return True
     if "/vault/" in norm_low or norm_low.startswith("vault/") or "/ssot/" in norm_low or norm_low.startswith("ssot/"):
         return True
-    if not norm_low.endswith((".md", ".mdc")) or os.path.basename(norm_low) == "human-voice.md":
+    if not norm_low.endswith((".md", ".mdc", ".mdx", ".txt")) or os.path.basename(norm_low) == "human-voice.md":
         return False
     try:
         ws_real = os.path.realpath(workspace_root)
@@ -300,8 +331,9 @@ def should_check_stored_injection(target_path: str, workspace_root: str) -> bool
         abs_p = cand if os.path.isabs(cand) else os.path.join(ws_real, cand)
         rel = os.path.relpath(os.path.realpath(abs_p), ws_real).replace("\\", "/").lower()
     except ValueError:
-        rel = norm_low.lstrip("/")
-    return not (rel.startswith("tests/") or "/tests/" in f"/{rel}" or "/fixtures/" in f"/{rel}")
+        return True
+    # Test-fixture exemption is scoped to the repo's own tests/ trees only (never generic /fixtures/ dirs).
+    return not (rel.startswith("tests/") or re.match(r"^\.agents/(?:kernel_)?skills/[^/]+/tests/", rel))
 
 
 def _shell_targets_locked_path(cmd: str, locked_rel_paths: tuple[str, ...]) -> str | None:
@@ -324,11 +356,13 @@ def _shell_targets_locked_path(cmd: str, locked_rel_paths: tuple[str, ...]) -> s
     stripped = BENIGN_REDIRECT_RE.sub(" ", norm_cmd)
     scan_text = SECRET_FLAG_REDACT_RE.sub(r"\1REDACTED_ARG", stripped)
     dir_m = _PROTECTED_DIR_DELETE_RE.search(scan_text)
-    if dir_m:
+    if dir_m or _git_clean_hits_protected(scan_text):
         return "state/.claude directory"
     is_inline_eval = bool(
         re.search(r"\b(?:python3?(?:\.\d+)?\s+-c|py\s+-3\s+-c|sh\s+-c|bash\s+-c|zsh\s+-c|pwsh\s+-c)\b|<<", scan_text)
     )
+    if is_inline_eval and _inline_eval_hits_state_manifest(scan_text):
+        return "state/epistemic_manifest.json"
     for rel in locked_rel_paths:
         base_name = os.path.basename(rel)
         esc = re.escape(rel)

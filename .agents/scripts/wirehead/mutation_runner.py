@@ -125,7 +125,7 @@ def _collect_mutant_specs(rel_path: str, src_text: str) -> list[dict[str, Any]]:
                                 "loc": (node.lineno, node.col_offset, "dict_decision"),
                             }
                         )
-                    elif k in ("approved", "ok", "usable_for_active_decisions") and v is False:
+                    elif isinstance(k, str) and k in ("approved", "ok", "usable_for_active_decisions") and v is False:
                         specs.append(
                             {
                                 "file": rel_path,

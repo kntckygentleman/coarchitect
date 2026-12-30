@@ -25,43 +25,39 @@ _SUITE_SERVER_FALLBACKS: dict[str, str] = {
     "graph": "ms365", "msgraph": "ms365", "microsoft": "ms365", "office": "ms365",
     "google": "gmail", "workspace": "gmail",
 }
-_MAIL_OBJECT_TOKENS: frozenset[str] = frozenset({
-    "message", "messages", "thread", "threads", "draft", "drafts",
-})
+_MAIL_OBJECT_TOKENS: frozenset[str] = frozenset({"message", "messages", "thread", "threads", "draft", "drafts"})
 _GMAIL_REST_PREFIXES: tuple[str, ...] = ("users_messages_", "users_threads_", "users_drafts_")
 HARD_EXCLUDED_MCP_SERVERS: frozenset[str] = frozenset({"beeper", "kortex"})
 SOFT_NON_MAIL_SERVERS: frozenset[str] = frozenset({"gcalendar", "gdrive", "calendar", "drive"})
 EXCLUDED_MCP_SERVERS: frozenset[str] = HARD_EXCLUDED_MCP_SERVERS | SOFT_NON_MAIL_SERVERS
 _NON_MAIL_ACTION_TOKENS: frozenset[str] = frozenset({
-    "calendar", "calendars", "event", "events", "freebusy", "drive", "file", "files",
-    "folder", "folders", "spreadsheet", "sheet", "sheets", "doc", "docs", "slide", "slides",
-    "contact", "contacts", "task", "tasks", "notebook", "notebooks",
+    "calendar", "calendars", "event", "events", "freebusy", "drive", "file", "files", "folder", "folders", "spreadsheet",
+    "sheet", "sheets", "doc", "docs", "slide", "slides", "contact", "contacts", "task", "tasks", "notebook", "notebooks",
 })
 OUTBOUND_ALLOWLIST_REL_PATH = ".agents/scripts/kernel/policy/outbound_allowlist.json"
-_ALLOWLIST_SEND_ACTIONS: frozenset[str] = frozenset({
-    "send", "send_mail", "send_email", "send_message", "users_messages_send",
-})
+_ALLOWLIST_SEND_ACTIONS: frozenset[str] = frozenset({"send", "send_mail", "send_email", "send_message", "users_messages_send"})
 _STAGED_CONNECTOR_SEND_ACTIONS: frozenset[str] = _ALLOWLIST_SEND_ACTIONS | frozenset({
-    "compose", "compose_email", "compose_mail", "compose_message",
-    "reply", "reply_all", "reply_message", "reply_to_message", "post", "post_message",
+    "compose", "compose_email", "compose_mail", "compose_message", "reply", "reply_all", "reply_message", "reply_to_message", "post", "post_message",
 })
 _DEFAULT_ALLOWED_CONNECTORS: frozenset[str] = frozenset({"gmail", "outlook", "ms365", "email", "mail"})
 _CC_NORM_KEYS: frozenset[str] = frozenset({
     "cc", "ccrecipient", "ccrecipients", "ccemail", "ccemails", "ccaddress", "ccaddresses", "cclist", "ccheader",
 })
 _BCC_NORM_KEYS: frozenset[str] = frozenset({
-    "bcc", "bccrecipient", "bccrecipients", "bccemail", "bccemails",
-    "bccaddress", "bccaddresses", "bcclist", "bccheader",
+    "bcc", "bccrecipient", "bccrecipients", "bccemail", "bccemails", "bccaddress", "bccaddresses", "bcclist", "bccheader",
 })
 _CC_BCC_NORM_KEYS: frozenset[str] = _CC_NORM_KEYS | _BCC_NORM_KEYS
 _TO_NORM_KEYS: frozenset[str] = frozenset({
-    "to", "torecipient", "torecipients", "recipient", "recipients",
-    "toemail", "toemails", "toaddress", "toaddresses",
+    "to", "torecipient", "torecipients", "recipient", "recipients", "toemail", "toemails", "toaddress", "toaddresses",
 })
 _RAW_MIME_NORM_KEYS: frozenset[str] = frozenset({"raw", "rawmessage", "mime", "mimecontent", "eml"})
-_BODY_NORM_KEYS: frozenset[str] = frozenset({"body", "text", "content", "html", "htmlbody", "bodytext", "plainbody"})
+_BODY_NORM_KEYS: frozenset[str] = frozenset({"body", "text", "content", "bodytext", "plainbody"})
 _HEADER_NORM_KEYS: frozenset[str] = frozenset({"headers", "customheaders", "mimeheaders"})
 _THREAD_NORM_KEYS: frozenset[str] = frozenset({"threadid", "chatid", "channel", "channelid", "conversationid"})
+# Strict send allowlist: attachments, html, reply_to, headers, from, and unknown keys are all rejected.
+_SEND_CONTAINER_NORM_KEYS: frozenset[str] = frozenset({"message", "envelope"})
+_STRICT_SEND_NORM_KEYS: frozenset[str] = _TO_NORM_KEYS | _CC_BCC_NORM_KEYS | _BODY_NORM_KEYS | {"subject"}
+_BODY_TEXT_NORM_KEYS: frozenset[str] = frozenset({"content", "text", "value"})
 _EMAIL_ADDR_RE = re.compile(r"^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$")
 _STAGED_TTL_SECONDS = 24 * 3600
 _SINGLE_CONFIRM_RE = re.compile(
@@ -95,23 +91,18 @@ _PROVIDER_PREFIXED_TOOL_RE = re.compile(
     re.IGNORECASE,
 )
 _STRIP_PROVIDER_TOKENS: frozenset[str] = frozenset({
-    "gmail", "googlemail", "outlook", "ms365", "m365", "microsoft365", "office365",
-    "exchange", "messaging", "slack", "imap", "smtp", "email", "emails", "mail", "mails",
+    "gmail", "googlemail", "outlook", "ms365", "m365", "microsoft365", "office365", "exchange", "messaging", "slack", "imap", "smtp", "email", "emails", "mail", "mails",
 })
 _DRAFT_ONLY_CORE_ACTIONS: frozenset[str] = frozenset({
-    "create_draft", "update_draft", "save_draft", "draft", "draft_message",
-    "users_drafts_create", "users_drafts_update",
+    "create_draft", "update_draft", "save_draft", "draft", "draft_message", "users_drafts_create", "users_drafts_update",
 })
 _READ_VERBS: frozenset[str] = frozenset({
-    "get", "list", "search", "read", "fetch", "find", "query",
-    "view", "show", "count", "download", "recent", "check",
+    "get", "list", "search", "read", "fetch", "find", "query", "view", "show", "count", "download", "recent", "check",
 })
 _MUTATE_VERBS: frozenset[str] = frozenset({
-    "send", "reply", "forward", "post", "compose", "submit", "deliver", "transmit",
-    "delete", "trash", "untrash", "expunge", "remove", "purge", "edit", "update",
-    "modify", "patch", "insert", "import", "react", "add", "create", "start",
-    "archive", "unarchive", "move", "upload", "schedule", "broadcast", "dispatch",
-    "mark", "empty", "flag", "unflag", "star", "unstar", "set",
+    "send", "reply", "forward", "post", "compose", "submit", "deliver", "transmit", "delete", "trash", "untrash", "expunge",
+    "remove", "purge", "edit", "update", "modify", "patch", "insert", "import", "react", "add", "create", "start",
+    "archive", "unarchive", "move", "upload", "schedule", "broadcast", "dispatch", "mark", "empty", "flag", "unflag", "star", "unstar", "set",
 })
 _READ_PREFIX_AMBIGUOUS_MUTATE: frozenset[str] = frozenset({"post", "schedule", "flag", "star"})
 
@@ -491,6 +482,33 @@ def _extract_first_str(mail_args: dict[str, Any], norm_keys: frozenset[str], *, 
     return ""
 
 
+def _strict_send_field_error(mail_args: dict[str, Any], *, allow_thread: bool) -> str:
+    """Return a rejection reason unless every key is allowlisted and exactly one plain-text body is present."""
+    allowed = _STRICT_SEND_NORM_KEYS | (_THREAD_NORM_KEYS if allow_thread else frozenset())
+    body_count = 0
+    for idx, box in enumerate(_payload_containers(mail_args)):
+        for k, v in box.items():
+            nk = _norm_arg_key(k)
+            if idx == 0 and nk in _SEND_CONTAINER_NORM_KEYS and isinstance(v, dict):
+                continue
+            if nk not in allowed:
+                return f"field '{str(k)[:40]}' is not on the strict send allowlist"
+            if nk not in _BODY_NORM_KEYS or v is None:
+                continue
+            if isinstance(v, dict):
+                b_map = {_norm_arg_key(bk): bv for bk, bv in v.items()}
+                if (
+                    set(b_map) - _BODY_TEXT_NORM_KEYS - {"contenttype"}
+                    or len(set(b_map) & _BODY_TEXT_NORM_KEYS) != 1
+                    or str(b_map.get("contenttype") or "text").strip().lower() not in ("text", "plain", "text/plain")
+                ):
+                    return f"body field '{str(k)[:40]}' must be a single plain-text value"
+            elif not isinstance(v, str):
+                return f"body field '{str(k)[:40]}' must be a single plain-text value"
+            body_count += 1
+    return "multiple body fields in one call" if body_count > 1 else ""
+
+
 def _extract_subject(mail_args: dict[str, Any]) -> str:
     return _extract_first_str(mail_args, frozenset({"subject"}), strip_crlf=True)
 
@@ -548,6 +566,17 @@ def _norm_now_utc(now_dt: datetime | None) -> datetime:
     return now_dt if now_dt.tzinfo else now_dt.replace(tzinfo=timezone.utc)
 
 
+def _audit_external_send(logger: Any, audit_log_path: str, workspace_root: str, entry: dict[str, Any]) -> None:
+    log_path = audit_log_path or (os.path.join(workspace_root, "state", "audit_log.jsonl") if workspace_root else "")
+    if not log_path or logger is None:
+        return
+    base = {"category": "EXTERNAL_ACTION", "status": "OK", "sha256_before": None, "sha256_after": None, "bytes_after": None, "mutated": True}
+    try:
+        logger(log_path, {**base, **entry})
+    except Exception:
+        pass
+
+
 def _check_and_record_allowlist_reminder(
     *, tool_name: str, args: dict[str, Any] | None, canon_srv: str, norm_act: str, display_target: str,
     workspace_root: str, allowlist_path: str, manifest_path: str, audit_log_path: str,
@@ -561,6 +590,9 @@ def _check_and_record_allowlist_reminder(
     mail_args = _extract_mail_payload(tool_name, args)
     if _has_raw_mime_keys(mail_args):
         return False, "raw MIME payloads are rejected for autonomous staff reminders"
+    field_err = _strict_send_field_error(mail_args, allow_thread=False)
+    if field_err:
+        return False, field_err
     if _has_nonempty_cc_or_bcc(mail_args):
         return False, "CC and BCC must be empty for autonomous staff reminders"
     recipients, valid_rcpts = _extract_recipients(mail_args)
@@ -574,7 +606,9 @@ def _check_and_record_allowlist_reminder(
     ref_now = _norm_now_utc(now_dt)
     ts_iso = ref_now.isoformat(timespec="seconds")
     updater, _, logger = _resolve_manifest_helpers(manifest_updater, None, audit_logger)
-    if not resolved_manifest or updater is None:
+    if not resolved_manifest or not os.path.isfile(resolved_manifest):
+        return False, "state/epistemic_manifest.json is missing (fail-closed); run 'bootstrap.py build' to initialize it"
+    if updater is None:
         return False, "cooldown state unavailable"
 
     def _reserve(data: dict[str, Any]) -> tuple[bool, str]:
@@ -599,22 +633,17 @@ def _check_and_record_allowlist_reminder(
         return False, "cooldown state unavailable"
     if not reserved:
         return False, reserve_err
-    resolved_log = audit_log_path or (os.path.join(workspace_root, "state", "audit_log.jsonl") if workspace_root else "")
-    if resolved_log and logger is not None:
-        try:
-            logger(resolved_log, {
-                "ts": ts_iso, "conv_id": conv_id, "step_idx": step_idx, "category": "EXTERNAL_ACTION",
-                "tool": tool_name, "target": display_target, "status": "OK",
-                "summary": f"AUTONOMOUS_STAFF_REMINDER approved via outbound_allowlist.json (recipients={len(recipients)}, prefix={matched_prefix!r})",
-                "sha256_before": None, "sha256_after": None, "bytes_after": None, "mutated": True,
-                "allowlist_recipients": recipients, "allowlist_prefix": matched_prefix,
-            })
-        except Exception:
-            pass
+    _audit_external_send(logger, audit_log_path, workspace_root, {
+        "ts": ts_iso, "conv_id": conv_id, "step_idx": step_idx, "tool": tool_name, "target": display_target,
+        "summary": f"AUTONOMOUS_STAFF_REMINDER approved via outbound_allowlist.json (recipients={len(recipients)}, prefix={matched_prefix!r})",
+        "allowlist_recipients": recipients, "allowlist_prefix": matched_prefix,
+    })
     return True, ""
 
 
 def _staged_record_matches_call(rec: dict[str, Any], *, canon_srv: str, mail_args: dict[str, Any]) -> bool:
+    if _strict_send_field_error(mail_args, allow_thread=True):
+        return False
     channel = str(rec.get("channel") or "").strip().lower()
     if canon_srv in ("messaging", "slack"):
         st_chat, st_text = str(rec.get("chat_id") or "").strip(), str(rec.get("text") or "").strip()
@@ -629,15 +658,16 @@ def _staged_record_matches_call(rec: dict[str, Any], *, canon_srv: str, mail_arg
     call_bcc, ok_c_bcc = _extract_address_list(_header_entries_for_keys(mail_args, _BCC_NORM_KEYS))
     if not (ok_st_to and ok_st_cc and ok_st_bcc and ok_c_to and ok_c_cc and ok_c_bcc):
         return False
+    st_thread = str(rec.get("thread_id") or "").strip()
     if st_to:
         if call_to != st_to:
             return False
-    elif not (str(rec.get("thread_id") or "").strip() and _extract_first_str(mail_args, _THREAD_NORM_KEYS) == str(rec.get("thread_id") or "").strip()):
-        return False
+    elif call_to or not (st_thread and _extract_first_str(mail_args, _THREAD_NORM_KEYS) == st_thread):
+        return False  # Thread-only staged replies never accept an injected recipient.
     if call_cc != st_cc or call_bcc != st_bcc or _extract_subject(mail_args) != str(rec.get("subject") or "").strip():
         return False
     st_body = str(rec.get("body") or "").strip()
-    return True if not st_body else (_extract_body(mail_args) == st_body)
+    return bool(st_body) and _extract_body(mail_args) == st_body
 
 
 def _check_and_consume_staged_connector_approval(
@@ -698,18 +728,10 @@ def _check_and_consume_staged_connector_approval(
             return False
     except Exception:
         return False
-    resolved_log = audit_log_path or (os.path.join(workspace_root, "state", "audit_log.jsonl") if workspace_root else "")
-    if resolved_log and logger is not None:
-        try:
-            logger(resolved_log, {
-                "ts": ts_iso, "conv_id": conv_id, "step_idx": step_idx, "category": "EXTERNAL_ACTION",
-                "tool": tool_name, "target": display_target, "status": "OK",
-                "summary": f"APPROVED_STAGED_CONNECTOR_SEND ({matched_id}) via {display_target}",
-                "sha256_before": None, "sha256_after": None, "bytes_after": None, "mutated": True,
-                "approval_id": matched_id,
-            })
-        except Exception:
-            pass
+    _audit_external_send(logger, audit_log_path, workspace_root, {
+        "ts": ts_iso, "conv_id": conv_id, "step_idx": step_idx, "tool": tool_name, "target": display_target,
+        "summary": f"APPROVED_STAGED_CONNECTOR_SEND ({matched_id}) via {display_target}", "approval_id": matched_id,
+    })
     return True
 
 

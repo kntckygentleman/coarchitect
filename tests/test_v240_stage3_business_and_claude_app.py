@@ -145,6 +145,8 @@ class V240Stage3BusinessAndClaudeAppTests(unittest.TestCase):
             old_ref = os.environ.get("COARCHITECT_REFERENCE_DATE")
             old_man = os.environ.get("COARCHITECT_MANIFEST_PATH")
             os.environ["COARCHITECT_MANIFEST_PATH"] = str(ws / "state" / "epistemic_manifest.json")
+            # Allowlisted reminders fail closed without an on-disk manifest (bootstrap.py build seeds one).
+            (ws / "state" / "epistemic_manifest.json").write_text('{"conv_reads": {}}\n', encoding="utf-8")
             try:
                 t0 = datetime(2026, 12, 29, 10, 0, 0, tzinfo=timezone.utc)
                 os.environ["COARCHITECT_REFERENCE_DATE"] = t0.isoformat()

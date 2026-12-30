@@ -540,6 +540,13 @@ def cmd_build(args: argparse.Namespace) -> int:
                 pass
         git_hook_installed = True
 
+    manifest_p = target_dir / "state" / "epistemic_manifest.json"
+    if not manifest_p.exists():
+        # Fail-closed gates (allowlisted staff reminders) require an on-disk manifest from the first session.
+        manifest_p.parent.mkdir(parents=True, exist_ok=True)
+        init_ts = now_local(host_info["timezone"]).isoformat(timespec="seconds")
+        manifest_p.write_text(json.dumps({"conv_reads": {}, "updated_at": init_ts}, indent=2) + "\n", encoding="utf-8")
+
     adr_sha, adr_bytes = file_sha256_and_size(str(target_dir / "state" / "archive_decisions.md"))
     append_locked_audit_entry(
         str(target_dir / "state" / "audit_log.jsonl"),

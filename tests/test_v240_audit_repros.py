@@ -183,7 +183,9 @@ class V240AuditReprosTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(res.returncode, 2, f"CC bypass for {extra_hdr}")
-                self.assertIn("CC and BCC must be empty", res.stderr)
+                # Generic header containers are now rejected earlier by the strict send-field allowlist.
+                expected = "strict send allowlist" if "headers" in extra_hdr else "CC and BCC must be empty"
+                self.assertIn(expected, res.stderr)
 
             # Multi-token and provider-embedded inbound read tools must taint the session.
             read_tools = (
@@ -545,7 +547,7 @@ class V240AuditReprosTests(unittest.TestCase):
             self.assertEqual(dbg_write.returncode, 0, dbg_write.stderr)
             self.assertEqual(dbg_write.stdout, "")
 
-            # transcript_path fallback activates debug mode even without UserPromptSubmit.
+            # transcript_path fallback must never activate debug mode without a UserPromptSubmit record.
             tr_p = Path(td) / "claude_tr.jsonl"
             tr_p.write_text(
                 json.dumps({"type": "user", "message": {"role": "user", "content": "[Architect Debug Mode] allow"}}) + "\n",
@@ -562,7 +564,8 @@ class V240AuditReprosTests(unittest.TestCase):
                     "tool_input": {"file_path": str(ws / "CLAUDE.local.md"), "content": "# Debug\n"},
                 },
             )
-            self.assertEqual(tr_write.returncode, 0, tr_write.stderr)
+            self.assertEqual(tr_write.returncode, 2, tr_write.stdout)
+            self.assertIn("Core Architecture Lock", tr_write.stderr)
 
     def test_minor_claude_app_readme_and_workflow_guard_reflection_blocks(self) -> None:
         readme_txt = (REPO_ROOT / "exports" / "claude-app" / "README.md").read_text(encoding="utf-8")

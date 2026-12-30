@@ -16,7 +16,7 @@ BLOCKED_WORKFLOW_IMPORTS = frozenset({
     "urllib", "http", "socket", "ssl", "ftplib", "smtplib", "xmlrpc",
     "requests", "httpx", "aiohttp", "subprocess", "pty", "ctypes", "cffi",
     "webbrowser", "importlib", "runpy", "code", "multiprocessing",
-    "posix", "nt", "_posixsubprocess",
+    "posix", "nt", "_posixsubprocess", "inspect",
 })
 BLOCKED_WORKFLOW_BUILTINS = frozenset({"eval", "exec", "compile", "__import__", "vars"})
 BLOCKED_REFLECTION_ATTRS = frozenset({

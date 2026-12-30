@@ -202,6 +202,9 @@ def cmd_stage_email(args: argparse.Namespace) -> None:
 
     subject = str(getattr(args, "subject", "") or "")
     body = str(getattr(args, "body", "") or "")
+    if not body.strip():
+        sys.stderr.write("Error: 'stage-email' requires a non-empty --body (empty bodies can never be approved).\n")
+        sys.exit(1)
     for lbl, val in (("stage-email-subject", subject), ("stage-email-body", body)):
         sec_err = lint_security_payload(lbl, val)
         if sec_err:
