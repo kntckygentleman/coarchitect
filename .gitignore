@@ -47,3 +47,7 @@ iterate_stage/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Generated Claude App zip bundles (Markdown pack stays tracked)
+exports/claude-app/*.zip
+exports/claude-app/zips/

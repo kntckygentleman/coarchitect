@@ -44,5 +44,15 @@ good: The existing hook already catches retired model strings at dispatch time. 
 - Never write operator lore or covert flattery; state failure modes plainly.
 - Always state `N`, out-of-sample split, and recency window (`<=180d`) on empirical benchmarks.
 
-## 7. Turn-0 Tool Discipline
+## 7. Two-Layer Policy (Core Integrity vs Company Style)
+Rules are split into two layers inside `.agents/scripts/kernel/voice_policy.py`. Layer 1 (Core Integrity) stays always on across every profile and exempted path, blocking hidden Unicode characters, stored prompt-injection tags, `[WEIGHT: ...]` pseudo-weights, and AI disclaimers.
+
+Layer 2 (Prose Style: punctuation, contractions, slop terms, buzzword density, bold-colon bullet cap, and backtick density) is configurable via `voice_profile` in `state/workspace_config.json`:
+- `strict` (default): enforces all Layer 1 and Layer 2 rules.
+- `core_only`: keeps Layer 1 active and skips Layer 2 prose-style checks.
+- `company_override`: loads `.agents/rules/company-style.md` so house rules win when company style conflicts with defaults (for example allowing em dashes, formal uncontracted phrasing, or bold-colon bullets). Set explicit `allow_em_dash: false` or similar keys in `company-style.md` to re-enable any rule.
+
+List `voice_exempt_paths` in `state/workspace_config.json` (or `exempt_paths:` in `company-style.md`) to skip Layer 2 checks on manuals or client-facing documents while keeping Layer 1 Core Integrity active.
+
+## 8. Turn-0 Tool Discipline
 Keep always-on Turn-0 context lean across sessions. Enable specialized external MCP servers only for the duration of the task that needs them, and turn them off once the task finishes so every tool loop avoids carrying unused tool schemas.

@@ -25,6 +25,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     "state/model_registry.json",
     ".agents/hooks.json",
     ".agents/rules/human-voice.md",
+    ".agents/rules/company-style.md",
     ".agents/rules/state-hydration.md",
     "pyproject.toml",
     "scripts/install_kernel_pth.py",
@@ -38,6 +39,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/mail_connector_gate.py",
+    ".agents/scripts/kernel/voice_policy.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/workflow_guard.py",
     ".agents/scripts/kernel/lease_keeper.py",
@@ -49,6 +51,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/policy/security_and_tools.json",
     ".agents/scripts/kernel/policy/jit_rules.json",
     ".agents/scripts/kernel/policy/mcp_tool_pins.json",
+    ".agents/scripts/kernel/policy/outbound_allowlist.json",
     ".agents/scripts/provenance_gate.py",
     ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/wirehead/__init__.py",
@@ -71,6 +74,7 @@ LOCKED_WORKSPACE_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/audit/verifier_receipts.py",
     ".agents/scripts/audit/harness_audit.py",
     "engine/bootstrap_safety.py",
+    "engine/claude_app_exporter.py",
     ".agents/skills/council/SKILL.md",
     ".agents/skills/council/references/personas.md",
     ".agents/skills/council/scripts/council_workflow.py",
@@ -428,11 +432,15 @@ def render_workspace_config_json(
     platforms: tuple[str, ...] | list[str] = (),
     locked_rel_paths: tuple[str, ...] | list[str] | None = None,
     stop_voice_mode: str = "active",
+    voice_profile: str = "strict",
+    voice_exempt_paths: tuple[str, ...] | list[str] = (),
 ) -> str:
     op = spec["operator"]
     arch = spec["architect"]
     ssot_key, _, resolved_target = _resolve_ssot_spec(ssot_backend, ssot_target)
     mode_val = stop_voice_mode if stop_voice_mode in ("active", "passive") else "active"
+    profile_val = voice_profile if voice_profile in ("strict", "core_only", "company_override") else "strict"
+    exempt_list = [str(p).strip() for p in voice_exempt_paths if str(p).strip()]
     cfg = {
         "schema_version": 2,
         "bootstrapped_at": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -452,6 +460,8 @@ def render_workspace_config_json(
         "kortex_account": kortex_account.strip(),
         "default_notebook_id": default_notebook_id.strip(),
         "stop_voice_mode": mode_val,
+        "voice_profile": profile_val,
+        "voice_exempt_paths": exempt_list,
         "locked_rel_paths": list(locked_rel_paths) if locked_rel_paths is not None else list(LOCKED_WORKSPACE_REL_PATHS),
         "state_files_to_audit": DEFAULT_STATE_FILE_SPECS,
     }

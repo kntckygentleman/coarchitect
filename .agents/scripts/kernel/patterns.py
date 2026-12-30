@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+from typing import Any
+
+from .voice_policy import effective_voice_flags
 
 HIDDEN_UNICODE_RE = re.compile(
     r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
@@ -378,62 +381,116 @@ def lint_markdown_slop(
     text: str,
     *,
     exempt_tokens: set[str] | frozenset[str] | None = None,
+    workspace_root: str | None = None,
+    voice_policy: dict[str, Any] | None = None,
 ) -> str | None:
     norm_target = target_path.replace("\\", "/")
     if not norm_target.lower().endswith(".md") or os.path.basename(norm_target) == "human-voice.md" or norm_target.endswith("/rules/AGENTS.md"):
         return None
     prose = _strip_markdown_code(text)
-    if "\u2014" in prose or "\u2013" in prose:
-        return (
-            "Anti-Slop Gate (human-voice.md): Em dash or en dash detected. "
-            "Use commas, periods, colons, or parentheses instead."
-        )
+    # Layer 1: Core Integrity checks are always enforced regardless of voice_profile or path exemptions.
     if PSEUDO_WEIGHT_RE.search(prose):
         return (
             "Anti-Slop Gate (human-voice.md): Unparsed '[WEIGHT: ...]' tag detected. "
             "Enforce invariants in Python hooks or state plain imperative rules."
-        )
-    if CONTRAST_FRAME_RE.search(prose):
-        return (
-            "Anti-Slop Gate (human-voice.md): Negative-positive contrast frame detected. "
-            "Skip the negation and state what the thing actually is."
         )
     if AI_DISCLAIMER_HARD_RE.search(prose):
         return (
             "Anti-Slop Gate (human-voice.md): AI self-identification or knowledge-cutoff disclaimer detected. "
             "State facts or limits directly."
         )
-    exempt_stems = _build_exempt_stems(exempt_tokens)
-    for match in BANNED_SLOP_TERMS_RE.finditer(prose):
-        if not _is_tier1_match_exempt(match.group(0), exempt_stems):
-            return (
-                f"Anti-Slop Gate (human-voice.md): Banned AI filler/metaphor term "
-                f"'{match.group(0)}' detected. Use plain, literal language."
-            )
-    tier2_hits = _collect_tier2_slop_hits(prose, exempt_stems=exempt_stems)
-    if len(tier2_hits) >= TIER2_SLOP_MIN_HITS:
-        preview = ", ".join(repr(h) for h in tier2_hits[:5])
+    if os.path.basename(norm_target) == "company-style.md":
+        return None
+    # Layer 2: Configurable prose-style checks (strict, core_only, company_override, or exempt paths).
+    vflags = (
+        effective_voice_flags(target_path, workspace_root, voice_policy)
+        if (workspace_root is not None or voice_policy is not None)
+        else {
+            "check_prose_style": True,
+            "allow_em_dash": False,
+            "allow_contrast_frames": False,
+            "allow_tier1_slop": False,
+            "allow_soft_buzzwords": False,
+        }
+    )
+    if not vflags["check_prose_style"]:
+        return None
+    if not vflags["allow_em_dash"] and ("\u2014" in prose or "\u2013" in prose):
         return (
-            f"Anti-Slop Gate (human-voice.md): High density of Wikipedia AI-style phrases "
-            f"or soft buzzwords ({len(tier2_hits)} hits: {preview}). Rewrite directly in plain prose."
+            "Anti-Slop Gate (human-voice.md): Em dash or en dash detected. "
+            "Use commas, periods, colons, or parentheses instead."
         )
+    if not vflags["allow_contrast_frames"] and CONTRAST_FRAME_RE.search(prose):
+        return (
+            "Anti-Slop Gate (human-voice.md): Negative-positive contrast frame detected. "
+            "Skip the negation and state what the thing actually is."
+        )
+    exempt_stems = _build_exempt_stems(exempt_tokens)
+    if not vflags["allow_tier1_slop"]:
+        for match in BANNED_SLOP_TERMS_RE.finditer(prose):
+            if not _is_tier1_match_exempt(match.group(0), exempt_stems):
+                return (
+                    f"Anti-Slop Gate (human-voice.md): Banned AI filler/metaphor term "
+                    f"'{match.group(0)}' detected. Use plain, literal language."
+                )
+    if not vflags["allow_soft_buzzwords"]:
+        tier2_hits = _collect_tier2_slop_hits(prose, exempt_stems=exempt_stems)
+        if len(tier2_hits) >= TIER2_SLOP_MIN_HITS:
+            preview = ", ".join(repr(h) for h in tier2_hits[:5])
+            return (
+                f"Anti-Slop Gate (human-voice.md): High density of Wikipedia AI-style phrases "
+                f"or soft buzzwords ({len(tier2_hits)} hits: {preview}). Rewrite directly in plain prose."
+            )
     return None
 
 
-def _count_markdown_slop_hits(text: str) -> int:
+def _count_markdown_slop_hits(
+    text: str,
+    *,
+    target_path: str = "",
+    workspace_root: str | None = None,
+    voice_policy: dict[str, Any] | None = None,
+) -> int:
     prose = _strip_markdown_code(text)
-    tier2_hits = _collect_tier2_slop_hits(prose)
-    tier2_penalty = len(tier2_hits) if len(tier2_hits) >= TIER2_SLOP_MIN_HITS else 0
-    return (
-        prose.count("\u2014") + prose.count("\u2013")
-        + len(PSEUDO_WEIGHT_RE.findall(prose)) + len(CONTRAST_FRAME_RE.findall(prose))
-        + len(AI_DISCLAIMER_HARD_RE.findall(prose)) + len(BANNED_SLOP_TERMS_RE.findall(prose))
-        + tier2_penalty
-    )
+    core_hits = len(PSEUDO_WEIGHT_RE.findall(prose)) + len(AI_DISCLAIMER_HARD_RE.findall(prose))
+    if workspace_root is not None or voice_policy is not None:
+        vflags = effective_voice_flags(target_path, workspace_root, voice_policy)
+        if not vflags["check_prose_style"]:
+            return core_hits
+    else:
+        vflags = {
+            "allow_em_dash": False,
+            "allow_contrast_frames": False,
+            "allow_tier1_slop": False,
+            "allow_soft_buzzwords": False,
+        }
+    total = core_hits
+    if not vflags["allow_em_dash"]:
+        total += prose.count("\u2014") + prose.count("\u2013")
+    if not vflags["allow_contrast_frames"]:
+        total += len(CONTRAST_FRAME_RE.findall(prose))
+    if not vflags["allow_tier1_slop"]:
+        total += len(BANNED_SLOP_TERMS_RE.findall(prose))
+    if not vflags["allow_soft_buzzwords"]:
+        tier2_hits = _collect_tier2_slop_hits(prose)
+        if len(tier2_hits) >= TIER2_SLOP_MIN_HITS:
+            total += len(tier2_hits)
+    return total
 
 
-def bold_colon_bullet_violation(text: str, max_ratio: float = 0.25) -> str | None:
+def bold_colon_bullet_violation(
+    text: str,
+    max_ratio: float = 0.25,
+    *,
+    target_path: str = "",
+    workspace_root: str | None = None,
+    voice_policy: dict[str, Any] | None = None,
+) -> str | None:
     """Reject Markdown documents where more than 25% of bullet lines begin with `- **Label:**`."""
+    if workspace_root is not None or voice_policy is not None:
+        vflags = effective_voice_flags(target_path, workspace_root, voice_policy)
+        if not vflags["check_prose_style"] or vflags["allow_bold_colon_bullets"]:
+            return None
     stripped = FENCE_BLOCK_RE.sub("", text or "")
     bullets = 0
     bold_colon = 0

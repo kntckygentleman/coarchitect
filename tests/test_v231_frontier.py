@@ -75,7 +75,7 @@ class V231FrontierTests(unittest.TestCase):
         for py_p in sorted(kernel_dir.glob("*.py")):
             self.assertIn(py_p.relative_to(REPO_ROOT).as_posix(), locked_set)
         policy_files = sorted((kernel_dir / "policy").glob("*.json"))
-        self.assertEqual(len(policy_files), 3)
+        self.assertEqual(len(policy_files), 4)
         for jp in policy_files:
             self.assertIn(jp.relative_to(REPO_ROOT).as_posix(), locked_set)
         self.assertIn("pyproject.toml", locked_set)

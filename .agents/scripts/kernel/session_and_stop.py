@@ -12,6 +12,7 @@ from typing import Any
 from .audit_chain import _load_epistemic_manifest, append_locked_audit_entry, resolve_manifest_path
 from .root_intent import collect_session_start_denial_alerts, maybe_record_stop_denial_anomaly
 from .constants import (
+    AI_DISCLAIMER_HARD_RE,
     CONTRAST_FRAME_RE,
     DANGLING_REPLY_TTL_SECONDS,
     MD_FENCE_BLOCK_RE,
@@ -37,6 +38,7 @@ from .constants import (
 )
 from .schemas import StopDecision
 from .security_and_locks import _classify_file_target, file_sha256_and_size, git_head_short, lint_markdown_slop
+from .voice_policy import effective_voice_flags, load_voice_policy
 
 _VERIFY_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*|\b(?:python3?(?:\.\d+)?|uv\s+run|poetry\s+run|env\s+\S+)\s+(?:-m\s+)?)"
@@ -495,49 +497,60 @@ def evaluate_operational_stop(
         if jargon_m:
             veto_reasons.append(f"Unprompted typology shorthand '{jargon_m.group(0)}' detected")
 
+    v_policy = load_voice_policy(workspace_root)
+    v_flags = effective_voice_flags("SPOKEN_REPLY.md", workspace_root, v_policy)
     if not USER_VOICE_META_RE.search(user_text):
-        parrot_hit = check_voice_anchor_parrot(workspace_root, prose_only)
-        if parrot_hit:
-            veto_reasons.append(
-                f"Copied voice-calibration anchor phrase '{parrot_hit}' verbatim "
-                "(human-voice.md: keep the cadence in your own words)"
-            )
+        if v_flags["check_prose_style"]:
+            parrot_hit = check_voice_anchor_parrot(workspace_root, prose_only)
+            if parrot_hit:
+                veto_reasons.append(
+                    f"Copied voice-calibration anchor phrase '{parrot_hit}' verbatim "
+                    "(human-voice.md: keep the cadence in your own words)"
+                )
         if pared_spoken_slop:
             if PSEUDO_WEIGHT_RE.search(unquoted_prose):
                 veto_reasons.append("Anti-Slop Gate (human-voice.md): Unparsed '[WEIGHT: ...]' tag detected.")
-            elif CONTRAST_FRAME_RE.search(unquoted_prose):
+            elif AI_DISCLAIMER_HARD_RE.search(unquoted_prose):
+                veto_reasons.append("Anti-Slop Gate (human-voice.md): AI self-identification or knowledge-cutoff disclaimer detected.")
+            elif v_flags["check_prose_style"] and not v_flags["allow_contrast_frames"] and CONTRAST_FRAME_RE.search(unquoted_prose):
                 veto_reasons.append("Anti-Slop Gate (human-voice.md): Negative-positive contrast frame detected.")
         else:
             slop_err = lint_markdown_slop(
                 "SPOKEN_REPLY.md",
                 unquoted_prose,
                 exempt_tokens=user_echo_tokens,
+                workspace_root=workspace_root,
+                voice_policy=v_policy,
             )
             if slop_err:
                 veto_reasons.append(slop_err)
-            stiff_m = STIFF_UNCONTRACTED_RE.search(unquoted_prose)
-            if stiff_m:
-                veto_reasons.append(
-                    f"Stiff uncontracted conversational phrase '{stiff_m.group(0)}' detected "
-                    "(human-voice.md: use natural contractions in chat prose)"
-                )
-            if SPOKEN_SOMMELIER_MENU_RE.search(prose_only) and not SPOKEN_USER_OPTIONS_ASK_RE.search(user_text):
-                veto_reasons.append(
-                    "Multi-branch 'If you want X... If you want Y...' recommendation menu detected"
-                )
-            if SPOKEN_OVEREXPLAIN_TAKEAWAY_RE.search(unquoted_prose):
-                veto_reasons.append("Moralizing takeaway tail detected (stop once the concrete point lands)")
-            bt_err = check_spoken_backtick_density(reply_text)
-            if bt_err:
-                veto_reasons.append(bt_err)
-        if SPOKEN_MACHINE_PSYCH_RE.search(unquoted_prose):
-            veto_reasons.append("Machine/circuit metaphor applied to human psychology detected")
-        if SPOKEN_SYCOPHANTIC_OPENER_RE.search(prose_only):
-            veto_reasons.append("Sycophantic filler opener detected (start directly on substance)")
-        if SPOKEN_STAGE_DIRECTION_RE.search(prose_only):
-            veto_reasons.append("Theatrical stage direction detected (Anti-Roleplay Directive)")
-        if SPOKEN_SERVILE_CLOSER_RE.search(prose_only):
-            veto_reasons.append("Customer-service sign-off detected (stop cleanly when finished)")
+            if v_flags["check_prose_style"] and not v_flags["allow_uncontracted"]:
+                stiff_m = STIFF_UNCONTRACTED_RE.search(unquoted_prose)
+                if stiff_m:
+                    veto_reasons.append(
+                        f"Stiff uncontracted conversational phrase '{stiff_m.group(0)}' detected "
+                        "(human-voice.md: use natural contractions in chat prose)"
+                    )
+            if v_flags["check_prose_style"]:
+                if SPOKEN_SOMMELIER_MENU_RE.search(prose_only) and not SPOKEN_USER_OPTIONS_ASK_RE.search(user_text):
+                    veto_reasons.append(
+                        "Multi-branch 'If you want X... If you want Y...' recommendation menu detected"
+                    )
+                if SPOKEN_OVEREXPLAIN_TAKEAWAY_RE.search(unquoted_prose):
+                    veto_reasons.append("Moralizing takeaway tail detected (stop once the concrete point lands)")
+            if v_flags["check_prose_style"] and not v_flags["allow_backtick_density"]:
+                bt_err = check_spoken_backtick_density(reply_text)
+                if bt_err:
+                    veto_reasons.append(bt_err)
+        if v_flags["check_prose_style"]:
+            if SPOKEN_MACHINE_PSYCH_RE.search(unquoted_prose):
+                veto_reasons.append("Machine/circuit metaphor applied to human psychology detected")
+            if SPOKEN_SYCOPHANTIC_OPENER_RE.search(prose_only):
+                veto_reasons.append("Sycophantic filler opener detected (start directly on substance)")
+            if SPOKEN_STAGE_DIRECTION_RE.search(prose_only):
+                veto_reasons.append("Theatrical stage direction detected (Anti-Roleplay Directive)")
+            if SPOKEN_SERVILE_CLOSER_RE.search(prose_only):
+                veto_reasons.append("Customer-service sign-off detected (stop cleanly when finished)")
 
     if veto_reasons:
         use_passive = (

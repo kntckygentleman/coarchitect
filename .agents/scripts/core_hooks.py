@@ -53,6 +53,12 @@ from kernel.constants import (  # noqa: E402, F401
     now_local, resolve_local_tz, resolve_workspace_root,
 )
 from kernel.pre_tool import evaluate_base_pre_tool_use  # noqa: E402, F401
+from kernel.voice_policy import (  # noqa: E402, F401
+    VALID_VOICE_PROFILES,
+    effective_voice_flags,
+    is_path_voice_exempt,
+    load_voice_policy,
+)
 from kernel.security_and_locks import (  # noqa: E402, F401
     _check_secret_path, _classify_command, _classify_exogenous_lookup, _classify_file_target,
     _count_markdown_slop_hits, _extract_file_mutation_text, _gcal_reads_partner_or_shared,

@@ -2,6 +2,16 @@
 
 Public release summary covering Co-Architect deterministic governance, token routing, cross-IDE setup, and testing milestones.
 
+## v2.4.0
+
+Delivered ensemble governance hardening, universal mail and connector locks, non-destructive bootstrap upgrades, scoped internal staff reminders, two-layer writing rules, and the zero-CLI Claude App Skills Pack:
+
+1. Stage 1 ensemble upgrades ported `lease_keeper.py`, `root_intent.py`, `doorbell.py`, `verifier_receipts.py`, `HUMAN_ESCALATION_SUPPRESSION_RE`, Stage 0 transcript anomaly auditing (`audit_log.py friction --anomalies`), `workflow_guard.py` host-Python AST import/call blocks, `propagated_child_taint`, and the `hypothesis-fanout` skill with receipt verification and `--cross-family-qc`.
+2. Stage 2 expanded `.agents/scripts/kernel/mail_connector_gate.py` to block mutating `gmail`, `outlook`, `email`, `mail`, `ms365`, `messaging`, and `slack` MCP and non-`mcp__` connector calls (such as `outlook_send_mail`) with CaMeL taint quarantine and broadened `.claude/settings.json` hook matchers; added conflict refusal, `--backup` snapshots into `.coarchitect_backup/<timestamp>/`, and non-destructive `.claude/settings.json` merging inside `engine/bootstrap_safety.py`.
+3. Stage 3 added locked `.agents/scripts/kernel/policy/outbound_allowlist.json` (empty and fail-closed by default) permitting untainted autonomous mail reminders only for allowlisted recipients, empty `cc` and `bcc`, approved subject prefixes, and elapsed per-recipient cooldowns (default 24h) tracked in `epistemic_manifest.json` with `state/audit_log.jsonl` logging.
+4. Stage 3 added `.agents/scripts/kernel/voice_policy.py` splitting Core Integrity checks (hidden Unicode, stored prompt injection, `[WEIGHT: ...]`, AI disclaimers) from configurable prose style via `voice_profile` (`strict`, `core_only`, `company_override`), optional `.agents/rules/company-style.md` precedence, and `voice_exempt_paths` across `PreToolUse`, `Stop`, `check-files`, and `harness-audit`.
+5. Stage 3 added `engine/claude_app_exporter.py`, `bootstrap.py export-claude-app`, and checked-in standalone zero-CLI skills under `exports/claude-app/` (Blind Review Council, Pre-Mortem Critique, Manual Outbound Staging Checklist, Core + Company Style template) with an explicit chat-app vs Claude Code hook / local MCP proxy boundary note.
+
 ## v2.3.2
 
 Hardened `run_workflow` sandboxing, panel fault isolation, exit-code parsing, exogenous web taint tracking, MCP schema diffing, and Layer 3 FTS5 recall:

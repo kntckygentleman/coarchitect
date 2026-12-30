@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "enabled": true,
+  "default_cooldown_hours": 24,
+  "allowed_recipients": [],
+  "allowed_subject_prefixes": [],
+  "allowed_connectors": [
+    "gmail",
+    "outlook",
+    "ms365",
+    "email",
+    "mail"
+  ],
+  "require_empty_cc_bcc": true,
+  "notes": "Under debug mode, list approved internal staff email addresses and reminder subject prefixes to allow untainted autonomous reminders without RPL-xxxxxx confirmation."
+}

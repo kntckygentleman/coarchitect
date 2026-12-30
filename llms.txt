@@ -8,8 +8,14 @@
 - [FRAMEWORK_CHANGELOG.md](FRAMEWORK_CHANGELOG.md): Version history and release engineering notes.
 
 ## Core Runtime & Skills
-- [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, and state hydration.
-- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, CaMeL `overwriteResult` quarantine, `rootConversationId` taint inheritance, `PreInvocation` JIT hydration, unverified code-edit `Stop` backstop, and anti-slop kernel facade backed by `.agents/scripts/kernel/` and locked JSON policies under `.agents/scripts/kernel/policy/`.
+- [bootstrap.py](bootstrap.py): Cross-IDE installer generating system rules, hook wiring, state hydration, non-destructive `--backup` preflight, and `export-claude-app`.
+- [engine/bootstrap_safety.py](engine/bootstrap_safety.py): Conflict detection, timestamped backup snapshots, `.claude/settings.json` merging, and bootstrap helpers.
+- [engine/claude_app_exporter.py](engine/claude_app_exporter.py): Zero-CLI exporter generating standalone Claude.ai Project Markdown files and per-skill `.zip` bundles.
+- [exports/claude-app/README.md](exports/claude-app/README.md): Standalone Claude App Skills Pack (Blind Review Council, Pre-Mortem Critique, Manual Outbound Staging Checklist, Core + Company Style template) with explicit chat-app vs hook boundary note.
+- [.agents/scripts/core_hooks.py](.agents/scripts/core_hooks.py): Shared <35 ms pre-tool security, concurrency, CaMeL `overwriteResult` quarantine, `rootConversationId` taint inheritance, `PreInvocation` JIT hydration, unverified code-edit `Stop` backstop, and two-layer voice kernel facade backed by `.agents/scripts/kernel/` and locked JSON policies under `.agents/scripts/kernel/policy/`.
+- [.agents/scripts/kernel/mail_connector_gate.py](.agents/scripts/kernel/mail_connector_gate.py): Universal Gmail/Outlook/MS365/Slack connector lock with taint quarantine and fail-closed `outbound_allowlist.json` staff reminder cooldown enforcement.
+- [.agents/scripts/kernel/voice_policy.py](.agents/scripts/kernel/voice_policy.py): Two-layer writing policy separating always-on Core Integrity checks from `voice_profile`, `company-style.md`, and `voice_exempt_paths`.
+- [.agents/scripts/kernel/policy/outbound_allowlist.json](.agents/scripts/kernel/policy/outbound_allowlist.json): Locked fail-closed policy (empty by default) for pre-approved internal staff reminders with empty CC/BCC and per-recipient cooldowns.
 - [pyproject.toml](pyproject.toml): Python 3.9 dev-only `ruff` and `mypy` configuration keeping runtime hooks stdlib-only.
 - [scripts/install_kernel_pth.py](scripts/install_kernel_pth.py): Cross-workspace `coarchitect_kernel.pth` import boundary helper.
 - [state/model_registry.json](state/model_registry.json): Slot-based model defaults (`gemini-helium-low` and `gemini-helium-high` 1M with `fallback_api_model: "gemini-4-hydrogen"` plus cross-IDE aliases).

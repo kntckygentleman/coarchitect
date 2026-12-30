@@ -51,6 +51,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     "state/model_registry.json",
     ".agents/hooks.json",
     ".agents/rules/human-voice.md",
+    ".agents/rules/company-style.md",
     ".agents/rules/state-hydration.md",
     "pyproject.toml",
     "scripts/install_kernel_pth.py",
@@ -64,6 +65,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/mail_connector_gate.py",
+    ".agents/scripts/kernel/voice_policy.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/workflow_guard.py",
     ".agents/scripts/kernel/lease_keeper.py",
@@ -75,6 +77,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/kernel/policy/security_and_tools.json",
     ".agents/scripts/kernel/policy/jit_rules.json",
     ".agents/scripts/kernel/policy/mcp_tool_pins.json",
+    ".agents/scripts/kernel/policy/outbound_allowlist.json",
     ".agents/scripts/provenance_gate.py",
     ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/wirehead/__init__.py",
@@ -97,6 +100,7 @@ FALLBACK_LOCKED_REL_PATHS: tuple[str, ...] = (
     ".agents/scripts/audit/verifier_receipts.py",
     ".agents/scripts/audit/harness_audit.py",
     "engine/bootstrap_safety.py",
+    "engine/claude_app_exporter.py",
     ".agents/skills/council/SKILL.md",
     ".agents/skills/council/references/personas.md",
     ".agents/skills/council/scripts/council_workflow.py",
@@ -433,10 +437,10 @@ def check_files(
         if rel_posix.lower().endswith(".md"):
             if os.path.basename(rel_posix) != "human-voice.md":
                 lint_target = "AGENTS_PROMPT.md" if os.path.basename(rel_posix) == "AGENTS.md" else str(p)
-                slop_err = lint_markdown_slop(lint_target, text)
+                slop_err = lint_markdown_slop(lint_target, text, workspace_root=ws_root)
                 if slop_err:
                     violations.append(f"{rel_posix}: {slop_err}")
-            density_err = bold_colon_bullet_violation(text)
+            density_err = bold_colon_bullet_violation(text, target_path=rel_posix, workspace_root=ws_root)
             if density_err:
                 violations.append(f"{rel_posix}: {density_err}")
 

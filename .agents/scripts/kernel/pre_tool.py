@@ -10,10 +10,8 @@ import re
 from typing import Any
 
 from .audit_chain import (
-    _load_epistemic_manifest,
-    _record_pre_hash,
-    _sync_child_taint_if_changed,
-    resolve_manifest_path,
+    _load_epistemic_manifest, _record_pre_hash, _sync_child_taint_if_changed,
+    append_locked_audit_entry, resolve_manifest_path, update_epistemic_manifest_atomic,
 )
 from .mail_connector_gate import evaluate_mail_connector_pre_tool_gate
 from .outbound_gate import (
@@ -245,7 +243,7 @@ def _evaluate_base_pre_tool_use_core(
                 sec_err = lint_security_payload(st_label, sim_text, check_stored_injection=True)
                 if sec_err:
                     return {"decision": "deny", "reason": sec_err}
-                slop_err = lint_markdown_slop(target_path, sim_text)
+                slop_err = lint_markdown_slop(target_path, sim_text, workspace_root=workspace_root)
                 if slop_err:
                     return {"decision": "deny", "reason": slop_err}
 
@@ -281,7 +279,7 @@ def _evaluate_base_pre_tool_use_core(
                 )
                 if sec_err:
                     return {"decision": "deny", "reason": sec_err}
-                slop_err = lint_markdown_slop(target_path, body_text)
+                slop_err = lint_markdown_slop(target_path, body_text, workspace_root=workspace_root)
                 if slop_err:
                     return {"decision": "deny", "reason": slop_err}
                 is_append = tool_name == "write_file" and bool(args.get("Append"))
@@ -303,11 +301,12 @@ def _evaluate_base_pre_tool_use_core(
                                 )
                                 if sim_sec_err:
                                     return {"decision": "deny", "reason": sim_sec_err}
-                                sim_slop_err = lint_markdown_slop(target_path, sim_text)
+                                sim_slop_err = lint_markdown_slop(target_path, sim_text, workspace_root=workspace_root)
                                 if sim_slop_err:
                                     if (
-                                        lint_markdown_slop(target_path, cur_text) is None
-                                        or _count_markdown_slop_hits(sim_text) > _count_markdown_slop_hits(cur_text)
+                                        lint_markdown_slop(target_path, cur_text, workspace_root=workspace_root) is None
+                                        or _count_markdown_slop_hits(sim_text, target_path=target_path, workspace_root=workspace_root)
+                                        > _count_markdown_slop_hits(cur_text, target_path=target_path, workspace_root=workspace_root)
                                     ):
                                         return {"decision": "deny", "reason": sim_slop_err}
                     except OSError:
@@ -498,11 +497,13 @@ def _evaluate_base_pre_tool_use_core(
             }
 
     mail_deny = evaluate_mail_connector_pre_tool_gate(
-        tool_name,
-        args,
-        taint_loader=lambda: _resolve_active_taint(
-            load_manifest_fn(manifest_path), conv_id, payload, user_input_sha
-        )[0],
+        tool_name, args,
+        taint_loader=lambda: _resolve_active_taint(load_manifest_fn(manifest_path), conv_id, payload, user_input_sha)[0],
+        workspace_root=workspace_root, manifest_path=manifest_path,
+        audit_log_path=os.path.join(workspace_root, "state", "audit_log.jsonl"),
+        conv_id=conv_id, step_idx=step_idx, now_dt=now_local(tz_name),
+        manifest_updater=update_epistemic_manifest_atomic,
+        audit_logger=lambda p, e: append_locked_audit_entry(p, e, tz_name=tz_name),
     )
     if mail_deny is not None:
         return mail_deny

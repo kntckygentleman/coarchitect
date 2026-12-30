@@ -32,6 +32,7 @@ REQUIRED_KERNEL_FILES: tuple[str, ...] = (
     ".agents/scripts/kernel/audit_chain.py",
     ".agents/scripts/kernel/outbound_gate.py",
     ".agents/scripts/kernel/mail_connector_gate.py",
+    ".agents/scripts/kernel/voice_policy.py",
     ".agents/scripts/kernel/pre_tool.py",
     ".agents/scripts/kernel/workflow_guard.py",
     ".agents/scripts/kernel/lease_keeper.py",
@@ -43,6 +44,7 @@ REQUIRED_KERNEL_FILES: tuple[str, ...] = (
     ".agents/scripts/kernel/policy/security_and_tools.json",
     ".agents/scripts/kernel/policy/jit_rules.json",
     ".agents/scripts/kernel/policy/mcp_tool_pins.json",
+    ".agents/scripts/kernel/policy/outbound_allowlist.json",
     ".agents/scripts/provenance_gate.py",
     ".agents/scripts/anti_wirehead.py",
     ".agents/scripts/wirehead/__init__.py",
@@ -159,11 +161,11 @@ def cmd_harness_audit(args: argparse.Namespace) -> int:
             txt = md_p.read_text(encoding="utf-8", errors="ignore")
             if fn != "human-voice.md":
                 lint_tgt = "AGENTS_PROMPT.md" if fn == "AGENTS.md" else rel
-                err = lint_markdown_slop(lint_tgt, txt)
+                err = lint_markdown_slop(lint_tgt, txt, workspace_root=ws_dir)
                 if err:
                     voice_ok = False
                     violations.append(f"{rel}: {err}")
-            b_err = bold_colon_bullet_violation(txt)
+            b_err = bold_colon_bullet_violation(txt, target_path=rel, workspace_root=ws_dir)
             if b_err:
                 voice_ok = False
                 violations.append(f"{rel}: {b_err}")

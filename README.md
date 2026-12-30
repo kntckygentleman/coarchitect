@@ -11,7 +11,9 @@ Co-Architect enforces operational boundaries in local Python code before an assi
 | Checks every file edit, command, and tool call before it runs in under 35 ms | Inspects paths, credentials, shell calls, and multi-edits at zero LLM cost | Pre-tool hooks (`PreToolUse`) |
 | Requires reading a shared calendar or master document in this session before changing it | Blocks blind overwrites caused by stale assistant memory | Optimistic concurrency (`OCC`) |
 | Locks network shells and package installs once untrusted emails, texts, or files enter context | Stops hidden instructions inside messages from reaching outbound tools | `CaMeL` taint quarantine |
-| Stages draft replies with an approval code while physically blocking same-turn sends | Forces a turn break so you inspect exact wording and confirm `RPL-xxxxxx` | Two-step outbound approval |
+| Stages draft replies with an approval code while physically blocking same-turn sends | Blocks direct Gmail, Outlook, MS365, and Slack connector calls until you confirm `RPL-xxxxxx` | Two-step outbound approval |
+| Allows pre-approved internal staff reminders without blocking normal work | Checks `outbound_allowlist.json` for approved recipients, empty CC/BCC, prefix, cooldown, and zero taint | Scoped staff reminder allowlist |
+| Splits core safety rules from house writing style | Keeps hidden Unicode, injection, pseudo-weight, and AI disclaimer locks on while letting `company-style.md` override prose rules | Two-layer writing rules |
 | Uses fast, low-cost workers to condense noisy inbox dumps into 200-word tone-aware digests | Keeps expensive frontier models from resending 20 KB dumps across 20 steps | Slot-based model routing |
 | Keeps a tamper-evident receipt log where editing past entries breaks verification | Links every action digest mathematically to the prior record under file lock | `SHA-256` hash chain |
 | Blocks skipped, tautological, or eroded tests at edit time and audits suites weekly with AST mutants | Parses test ASTs, enforces a monotonic assertion ratchet, and injects sandboxed bugs weekly | Persistent anti-wireheading |
@@ -34,7 +36,21 @@ cd coarchitect
 python3 bootstrap.py build --platform antigravity --ssot local --install-git-hook
 ```
 
-Swap `--platform` (`--ide` alias) to `claude`, `cursor`, `codex`, or `all`. Swap `--ssot` (`git_plus_files` / `local_only` map to `local`; `notebooklm_vault` remains optional) for your preferred master document backend. Passing `--calibrate` is optional. Use `hypothesis-fanout` for parallel 3-to-5-variant benchmarks and `audit_log.py friction --anomalies` for zero-token Stage 0 anomaly prechecks.
+Swap `--platform` (`--ide` alias) to `claude`, `cursor`, `codex`, or `all`. Add `--backup` when installing into an existing repo so pre-existing files snapshot into `.coarchitect_backup/<timestamp>/` and `.claude/settings.json` merges without wiping custom hooks. Swap `--ssot` (`git_plus_files` / `local_only` map to `local`; `notebooklm_vault` remains optional) for your preferred master document backend. Passing `--calibrate` is optional.
+
+## Business Controls & Zero-CLI Claude App Pack
+
+Pre-approved staff reminders are configured inside locked `.agents/scripts/kernel/policy/outbound_allowlist.json` (empty and fail-closed by default). An untainted send bypasses `RPL-xxxxxx` only when every recipient is allowlisted, `cc` and `bcc` are empty, the subject starts with an approved prefix, and the per-recipient cooldown (default 24 hours) tracked in `epistemic_manifest.json` has elapsed. Every approved autonomous send logs to `state/audit_log.jsonl`.
+
+Two-layer writing rules keep Core Integrity checks (hidden Unicode, stored prompt injection, `[WEIGHT: ...]`, and AI disclaimers) always on while configuring prose style through `voice_profile` (`strict`, `core_only`, `company_override`) and `voice_exempt_paths` in `state/workspace_config.json`, plus an optional `.agents/rules/company-style.md` override that wins on conflicts such as em dashes or formal uncontracted phrasing.
+
+Team members using Claude.ai Projects or Claude Desktop without a CLI can use the standalone Markdown pack under [exports/claude-app/README.md](exports/claude-app/README.md) or generate fresh Markdown and `.zip` skill bundles via:
+
+```bash
+python3 bootstrap.py export-claude-app --out-dir exports/claude-app
+```
+
+See the boundary note inside [exports/claude-app/README.md](exports/claude-app/README.md) for what works as prompt guidance inside the Claude chat app versus what requires Claude Code hooks (or a local MCP proxy) for hard automatic locks. Use `hypothesis-fanout` for parallel 3-to-5-variant benchmarks and `audit_log.py friction --anomalies` for zero-token Stage 0 anomaly prechecks.
 
 ## Executive Reference Blueprints
 

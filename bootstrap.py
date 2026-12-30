@@ -13,7 +13,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,12 +35,17 @@ from core_hooks import (  # noqa: E402
     now_local,
 )
 from engine.bootstrap_safety import (  # noqa: E402
+    ensure_posix_exec_bits,
     evaluate_bootstrap_preflight,
     format_conflict_refusal_message,
     merge_claude_settings_json,
+    reset_workspace_to_bootstrap,
+    resolve_platforms,
+    resolve_ssot_args,
     snapshot_files_for_backup,
     sync_external_agents_and_registry,
 )
+from engine.claude_app_exporter import export_claude_app_pack  # noqa: E402
 from engine.cognitive_matrix import (  # noqa: E402
     DIAGNOSTIC_DILEMMAS,
     score_diagnostic_answers,
@@ -76,49 +80,11 @@ BOOTSTRAP_MARKER = "# CO-ARCHITECT: BOOTSTRAP MODE"
 
 
 def _resolve_platforms(raw_platform: str, host_info: dict[str, Any]) -> list[str]:
-    mode = (raw_platform or "auto").strip().lower()
-    if mode == "all":
-        return ["antigravity", "claude", "cursor", "codex", "agents_md"]
-    if mode == "antigravity":
-        return ["antigravity", "agents_md"]
-    if mode == "claude":
-        return ["claude", "agents_md"]
-    if mode == "cursor":
-        return ["cursor", "agents_md"]
-    if mode in ("codex", "generic"):
-        return ["codex", "agents_md"] if mode == "codex" else ["agents_md"]
-
-    detected = [p for p in (host_info.get("detected_platforms") or []) if p != "agents_md"]
-    if "agents_md" not in detected:
-        detected.append("agents_md")
-    return detected
+    return resolve_platforms(raw_platform, host_info)
 
 
 def _resolve_ssot_args(ssot: str, ssot_target: str, notebook_id: str) -> tuple[str, str]:
-    raw_backend = (ssot or "local").strip().lower()
-    backend = SSOT_ALIASES.get(raw_backend, raw_backend)
-    if backend not in SSOT_SPECS:
-        backend = "custom"
-    target = (ssot_target or "").strip()
-    nb_id = (notebook_id or "").strip()
-    if nb_id and backend == "local":
-        backend = "notebooklm"
-    if backend == "notebooklm" and not target and nb_id:
-        target = nb_id
-    if not target:
-        target = SSOT_SPECS[backend]["default_target"]
-    return backend, target
-
-
-def _ensure_posix_exec_bits(target_dir: Path) -> None:
-    if os.name == "nt":
-        return
-    for py_file in (target_dir / ".agents").rglob("*.py"):
-        try:
-            mode = py_file.stat().st_mode
-            py_file.chmod(mode | 0o111)
-        except OSError:
-            pass
+    return resolve_ssot_args(ssot, ssot_target, notebook_id, SSOT_SPECS, SSOT_ALIASES)
 
 
 def _run_hook_probe(
@@ -421,18 +387,28 @@ def cmd_build(args: argparse.Namespace) -> int:
     hydration_md = render_state_hydration_rule(op_profile_md, routing_md, sprint_md)
     hooks_json_str = render_hooks_json(host_info, target_dir, spec["architect"]["name"])
     stop_voice_mode = str(getattr(args, "stop_voice_mode", "") or "").strip().lower()
-    if not stop_voice_mode:
-        existing_cfg_p = target_dir / "state" / "workspace_config.json"
-        if existing_cfg_p.is_file():
-            try:
-                old_cfg = json.loads(existing_cfg_p.read_text(encoding="utf-8"))
+    voice_profile = str(getattr(args, "voice_profile", "") or "").strip().lower()
+    voice_exempt_paths = [str(x).strip() for x in (getattr(args, "voice_exempt_path", None) or []) if str(x).strip()]
+    existing_cfg_p = target_dir / "state" / "workspace_config.json"
+    if existing_cfg_p.is_file():
+        try:
+            old_cfg = json.loads(existing_cfg_p.read_text(encoding="utf-8"))
+            if not stop_voice_mode:
                 old_mode = str(old_cfg.get("stop_voice_mode") or "").strip().lower()
                 if old_mode in ("active", "passive"):
                     stop_voice_mode = old_mode
-            except Exception:
-                pass
+            if not voice_profile:
+                old_prof = str(old_cfg.get("voice_profile") or "").strip().lower()
+                if old_prof in ("strict", "core_only", "company_override"):
+                    voice_profile = old_prof
+            if not voice_exempt_paths and isinstance(old_cfg.get("voice_exempt_paths"), list):
+                voice_exempt_paths = [str(x).strip() for x in old_cfg["voice_exempt_paths"] if str(x).strip()]
+        except Exception:
+            pass
     if stop_voice_mode not in ("active", "passive"):
         stop_voice_mode = "active"
+    if voice_profile not in ("strict", "core_only", "company_override"):
+        voice_profile = "company_override" if (target_dir / ".agents" / "rules" / "company-style.md").is_file() else "strict"
     ws_cfg_str = render_workspace_config_json(
         spec,
         host_info,
@@ -442,6 +418,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         ssot_target=ssot_target,
         platforms=selected_platforms,
         stop_voice_mode=stop_voice_mode,
+        voice_profile=voice_profile,
+        voice_exempt_paths=voice_exempt_paths,
     )
 
     md_targets: dict[str, str] = {
@@ -566,7 +544,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         out_path.write_text(content, encoding="utf-8")
 
     (target_dir / "scratch").mkdir(parents=True, exist_ok=True)
-    _ensure_posix_exec_bits(target_dir)
+    ensure_posix_exec_bits(target_dir)
 
     git_hook_installed = False
     if args.install_git_hook and (target_dir / ".git").is_dir():
@@ -650,51 +628,34 @@ def cmd_verify(args: argparse.Namespace) -> int:
     return 0 if rep.get("status") == "VERIFIED" else 1
 
 
+def cmd_export_claude_app(args: argparse.Namespace) -> int:
+    target_dir = Path(args.target_dir).resolve()
+    raw_out = Path(args.out_dir)
+    out_dir = raw_out.resolve() if raw_out.is_absolute() else (target_dir / raw_out).resolve()
+    style_p = Path(args.company_style).resolve() if getattr(args, "company_style", "") else None
+    try:
+        rep = export_claude_app_pack(
+            out_dir,
+            create_zip=not bool(args.no_zip),
+            company_style_path=style_p,
+            workspace_root=target_dir,
+        )
+    except ValueError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 1
+    print(json.dumps(rep, indent=2))
+    return 0
+
+
 def cmd_reset_bootstrap(args: argparse.Namespace) -> int:
     if not args.confirm:
         sys.stderr.write("Pass --confirm to reset workspace back to unconfigured Bootstrap Mode.\n")
         return 1
     target_dir = Path(args.target_dir).resolve()
-    tmpl = STARTER_ROOT / "templates" / "bootstrap_onboarding.md"
-    if not tmpl.is_file():
-        sys.stderr.write(f"Missing template: {tmpl}\n")
+    ok, err_msg = reset_workspace_to_bootstrap(STARTER_ROOT, target_dir)
+    if not ok:
+        sys.stderr.write(f"{err_msg}\n")
         return 1
-    for entry_name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
-        shutil.copy2(tmpl, target_dir / entry_name)
-    for rel_rm in (
-        "SYSTEM_PROMPT.md",
-        ".agents/hooks.json",
-        ".agents/rules/state-hydration.md",
-        ".claude/settings.json",
-        ".cursor/rules/coarchitect.mdc",
-        "ssot/00_STATE_PROJECT_CANON.md",
-        "state/workspace_config.json",
-        "state/operator_profile.md",
-        "state/routing_matrix.md",
-        "state/active_sprint.md",
-        "state/archive_decisions.md",
-        "state/audit_log.jsonl",
-        "state/audit_log.jsonl.lock",
-        "state/.pre_tool_hashes.json",
-        "state/epistemic_manifest.json",
-        "state/epistemic_manifest.json.lock",
-        "state/memory_index.sqlite",
-        "state/memory_index.sqlite-wal",
-        "state/memory_index.sqlite-shm",
-        "state/memory_index.sqlite.lock",
-        "state/anti_wirehead_status.json",
-        "state/anti_wirehead_report.md",
-    ):
-        fp = target_dir / rel_rm
-        if fp.is_file():
-            fp.unlink()
-    for empty_dir in (".claude", ".cursor/rules", ".cursor", "ssot"):
-        dp = target_dir / empty_dir
-        try:
-            if dp.is_dir() and not any(dp.iterdir()):
-                dp.rmdir()
-        except OSError:
-            pass
     print(json.dumps({"status": "RESET_TO_BOOTSTRAP", "workspace": str(target_dir)}, indent=2))
     return 0
 
@@ -731,6 +692,8 @@ def build_parser() -> argparse.ArgumentParser:
     s_prv.add_argument("--ssot", choices=SSOT_CHOICES, default="local")
     s_prv.add_argument("--ssot-target", default="")
     s_prv.add_argument("--stop-voice-mode", choices=("", "active", "passive"), default="")
+    s_prv.add_argument("--voice-profile", choices=("", "strict", "core_only", "company_override"), default="")
+    s_prv.add_argument("--voice-exempt-path", action="append", default=[])
 
     s_bld = sub.add_parser("build", help="Assemble Co-Architect, install cross-platform hooks, and verify")
     s_bld.add_argument("--target-dir", default=str(STARTER_ROOT))
@@ -762,6 +725,14 @@ def build_parser() -> argparse.ArgumentParser:
     s_bld.add_argument("--kortex-account", default="")
     s_bld.add_argument("--notebook-id", default="")
     s_bld.add_argument("--stop-voice-mode", choices=("", "active", "passive"), default="")
+    s_bld.add_argument("--voice-profile", choices=("", "strict", "core_only", "company_override"), default="")
+    s_bld.add_argument("--voice-exempt-path", action="append", default=[])
+
+    s_exp = sub.add_parser("export-claude-app", help="Export zero-CLI Claude App Markdown skills and zip bundles")
+    s_exp.add_argument("--target-dir", default=str(STARTER_ROOT))
+    s_exp.add_argument("--out-dir", default="exports/claude-app")
+    s_exp.add_argument("--company-style", default="")
+    s_exp.add_argument("--no-zip", action="store_true")
 
     s_hyd = sub.add_parser("refresh-hydration", help="Re-sync .agents/rules/state-hydration.md from state/*.md")
     s_hyd.add_argument("--target-dir", default=str(STARTER_ROOT))
@@ -787,6 +758,7 @@ def main() -> int:
         "build": cmd_build,
         "refresh-hydration": cmd_refresh_hydration,
         "verify": cmd_verify,
+        "export-claude-app": cmd_export_claude_app,
         "reset-bootstrap": cmd_reset_bootstrap,
     }
     return dispatch[args.subcmd](args)

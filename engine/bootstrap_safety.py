@@ -395,3 +395,103 @@ def sync_external_agents_and_registry(starter_root: Path, target_dir: Path) -> N
     for src_f, dst_f, _rel_p in _collect_external_sync_pairs(starter_root, target_dir):
         dst_f.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_f, dst_f)
+
+
+def resolve_platforms(raw_platform: str, host_info: dict[str, Any]) -> list[str]:
+    """Resolve CLI --platform selector into canonical platform identifiers."""
+    mode = (raw_platform or "auto").strip().lower()
+    if mode == "all":
+        return ["antigravity", "claude", "cursor", "codex", "agents_md"]
+    if mode == "antigravity":
+        return ["antigravity", "agents_md"]
+    if mode == "claude":
+        return ["claude", "agents_md"]
+    if mode == "cursor":
+        return ["cursor", "agents_md"]
+    if mode in ("codex", "generic"):
+        return ["codex", "agents_md"] if mode == "codex" else ["agents_md"]
+    detected = [p for p in (host_info.get("detected_platforms") or []) if p != "agents_md"]
+    if "agents_md" not in detected:
+        detected.append("agents_md")
+    return detected
+
+
+def resolve_ssot_args(
+    ssot: str,
+    ssot_target: str,
+    notebook_id: str,
+    ssot_specs: dict[str, dict[str, str]],
+    ssot_aliases: dict[str, str],
+) -> tuple[str, str]:
+    """Normalize SSoT backend and default target path."""
+    raw_backend = (ssot or "local").strip().lower()
+    backend = ssot_aliases.get(raw_backend, raw_backend)
+    if backend not in ssot_specs:
+        backend = "custom"
+    target = (ssot_target or "").strip()
+    nb_id = (notebook_id or "").strip()
+    if nb_id and backend == "local":
+        backend = "notebooklm"
+    if backend == "notebooklm" and not target and nb_id:
+        target = nb_id
+    if not target:
+        target = ssot_specs[backend]["default_target"]
+    return backend, target
+
+
+def ensure_posix_exec_bits(target_dir: Path) -> None:
+    """Set executable bits on .agents Python scripts on POSIX hosts."""
+    if os.name == "nt":
+        return
+    for py_file in (target_dir / ".agents").rglob("*.py"):
+        try:
+            py_file.chmod(py_file.stat().st_mode | 0o111)
+        except OSError:
+            pass
+
+
+_RESET_REMOVE_REL_PATHS: tuple[str, ...] = (
+    "SYSTEM_PROMPT.md",
+    ".agents/hooks.json",
+    ".agents/rules/state-hydration.md",
+    ".claude/settings.json",
+    ".cursor/rules/coarchitect.mdc",
+    "ssot/00_STATE_PROJECT_CANON.md",
+    "state/workspace_config.json",
+    "state/operator_profile.md",
+    "state/routing_matrix.md",
+    "state/active_sprint.md",
+    "state/archive_decisions.md",
+    "state/audit_log.jsonl",
+    "state/audit_log.jsonl.lock",
+    "state/.pre_tool_hashes.json",
+    "state/epistemic_manifest.json",
+    "state/epistemic_manifest.json.lock",
+    "state/memory_index.sqlite",
+    "state/memory_index.sqlite-wal",
+    "state/memory_index.sqlite-shm",
+    "state/memory_index.sqlite.lock",
+    "state/anti_wirehead_status.json",
+    "state/anti_wirehead_report.md",
+)
+
+
+def reset_workspace_to_bootstrap(starter_root: Path, target_dir: Path) -> tuple[bool, str]:
+    """Restore target_dir to unconfigured Bootstrap Mode using bootstrap_onboarding.md."""
+    tmpl = starter_root / "templates" / "bootstrap_onboarding.md"
+    if not tmpl.is_file():
+        return False, f"Missing template: {tmpl}"
+    for entry_name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        shutil.copy2(tmpl, target_dir / entry_name)
+    for rel_rm in _RESET_REMOVE_REL_PATHS:
+        fp = target_dir / rel_rm
+        if fp.is_file():
+            fp.unlink()
+    for empty_dir in (".claude", ".cursor/rules", ".cursor", "ssot"):
+        dp = target_dir / empty_dir
+        try:
+            if dp.is_dir() and not any(dp.iterdir()):
+                dp.rmdir()
+        except OSError:
+            pass
+    return True, ""
