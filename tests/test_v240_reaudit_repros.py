@@ -461,6 +461,109 @@ class V240ReauditReprosTests(unittest.TestCase):
         self.assertEqual(_pre("mcp__Gmail__create_draft", {"to": "client@outside.example", "subject": "Draft", "body": "Clean."})["decision"], "allow")
         self.assertEqual(_pre("mcp__Gmail__send_message", {"to": "staff@corp.example", "subject": "[Reminder] Check", "body": "Due Friday."})["decision"], "allow")
 
+    def test_write_paths_do_not_recreate_or_overwrite_broken_manifest(self) -> None:
+        ws = copy_minimal_workspace(self.td / "mw_ws")
+        rels, locked = base_locked(ws)
+        pol_p = ws / ".agents" / "scripts" / "kernel" / "policy" / "outbound_allowlist.json"
+        pol_p.parent.mkdir(parents=True, exist_ok=True)
+        pol_p.write_text(json.dumps({
+            "schema_version": 1, "enabled": True, "default_cooldown_hours": 24,
+            "allowed_recipients": ["staff@corp.example"], "allowed_subject_prefixes": ["[Reminder]"],
+        }), encoding="utf-8")
+        man_p = ws / "state" / "epistemic_manifest.json"
+        err_log = ws / "state" / "hook_errors.log"
+        # Ensure workspace is marked initialized.
+        (ws / "state" / "audit_log.jsonl").write_text("", encoding="utf-8")
+        clean_target = self.td / "mw_clean_target.json"
+        clean_target.write_text("{}\n", encoding="utf-8")
+
+        for state_kind, raw_content in (
+            ("missing", None), ("corrupt", "{corrupt json"), ("empty", ""), ("array", "[]"), ("symlink", "SYMLINK"),
+        ):
+            if err_log.exists():
+                err_log.unlink()
+            if man_p.is_symlink() or man_p.exists():
+                man_p.unlink()
+            if raw_content == "SYMLINK":
+                os.symlink(str(clean_target), str(man_p))
+            elif raw_content is not None:
+                man_p.write_text(raw_content, encoding="utf-8")
+
+            core_hooks.handle_user_prompt_submit(
+                {"session_id": "c-fc", "prompt": "Send reminder"}, workspace_root=str(ws),
+            )
+            core_hooks.handle_post_tool_use(
+                {
+                    "conversationId": "c-fc",
+                    "lastUserInput": "Check",
+                    "toolCall": {"name": "search_web", "args": {"query": "docs"}},
+                    "toolResponse": {"output": "ok"},
+                },
+                workspace_root=str(ws),
+            )
+            core_hooks._record_manifest_user_input_sha(str(man_p), "deadbeef12345678")
+
+            if state_kind == "missing":
+                self.assertFalse(man_p.exists(), state_kind)
+            elif state_kind == "symlink":
+                self.assertTrue(man_p.is_symlink(), state_kind)
+                self.assertEqual(clean_target.read_text(encoding="utf-8"), "{}\n")
+            else:
+                self.assertEqual(man_p.read_text(encoding="utf-8"), raw_content, state_kind)
+
+            self.assertTrue(err_log.is_file(), f"missing hook_errors.log for {state_kind}")
+            err_txt = err_log.read_text(encoding="utf-8")
+            self.assertIn("fail-closed", err_txt, state_kind)
+
+            res = core_hooks.evaluate_base_pre_tool_use(
+                {
+                    "conversationId": "c-fc",
+                    "lastUserInput": "Send reminder",
+                    "modelName": "gemini-helium-high",
+                    "toolCall": {
+                        "name": "mcp__Gmail__send_message",
+                        "args": {"to": "staff@corp.example", "subject": "[Reminder] Check", "body": "Due Friday."},
+                    },
+                },
+                workspace_root=str(ws), locked_paths=locked, locked_rel_paths=rels, debug_phrase="[Architect Debug Mode]",
+            )
+            self.assertEqual(res["decision"], "deny", state_kind)
+            self.assertIn("fail-closed", res["reason"], state_kind)
+
+        # Direct API checks on update_epistemic_manifest_atomic.
+        for marker in ("workspace_config.json", "audit_log.jsonl"):
+            init_d = self.td / f"init_{marker.replace('.', '_')}"
+            init_d.mkdir(parents=True, exist_ok=True)
+            (init_d / marker).write_text("{}\n", encoding="utf-8")
+            mp = init_d / "epistemic_manifest.json"
+            with self.assertRaises(core_hooks.ManifestIntegrityError):
+                core_hooks.update_epistemic_manifest_atomic(str(mp), lambda d: d.__setitem__("x", 1))
+            self.assertFalse(mp.exists())
+            core_hooks.update_epistemic_manifest_atomic(str(mp), lambda d: d.__setitem__("x", 1), allow_create=True)
+            self.assertEqual(json.loads(mp.read_text(encoding="utf-8")), {"x": 1})
+
+            mp.write_text("{bad", encoding="utf-8")
+            with self.assertRaises(core_hooks.ManifestIntegrityError):
+                core_hooks.update_epistemic_manifest_atomic(str(mp), lambda d: d.__setitem__("x", 2))
+            self.assertEqual(mp.read_text(encoding="utf-8"), "{bad")
+            core_hooks.update_epistemic_manifest_atomic(str(mp), lambda d: d.__setitem__("x", 2), allow_reset=True)
+            self.assertEqual(json.loads(mp.read_text(encoding="utf-8")), {"x": 2})
+
+            mp.unlink()
+            os.symlink(str(clean_target), str(mp))
+            with self.assertRaises(core_hooks.ManifestIntegrityError):
+                core_hooks.update_epistemic_manifest_atomic(str(mp), lambda d: d.__setitem__("x", 3))
+            self.assertTrue(mp.is_symlink())
+            core_hooks.update_epistemic_manifest_atomic(str(mp), lambda d: d.__setitem__("x", 3), allow_reset=True)
+            self.assertFalse(mp.is_symlink())
+            self.assertEqual(json.loads(mp.read_text(encoding="utf-8")), {"x": 3})
+
+        uninit_d = self.td / "uninit_state"
+        uninit_d.mkdir(parents=True, exist_ok=True)
+        uninit_mp = uninit_d / "epistemic_manifest.json"
+        core_hooks.update_epistemic_manifest_atomic(str(uninit_mp), lambda d: d.__setitem__("ok", True))
+        self.assertEqual(json.loads(uninit_mp.read_text(encoding="utf-8")), {"ok": True})
+
     def test_git_clean_exclude_markdown_rst_injection_and_workflow_reflection_blocks(self) -> None:
         rels, _ = base_locked(REPO_ROOT)
         for cmd in (

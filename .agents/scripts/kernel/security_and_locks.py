@@ -718,11 +718,13 @@ def _is_staged_reply_active(rec: Any, now_dt: datetime) -> bool:
 
 def _record_manifest_user_input_sha(manifest_path: str, user_input_sha: str) -> None:
     try:
-        from .audit_chain import update_epistemic_manifest_atomic
+        from .audit_chain import ManifestIntegrityError, _log_manifest_error, update_epistemic_manifest_atomic
 
         update_epistemic_manifest_atomic(
             manifest_path, lambda d: d.__setitem__("last_user_input_sha256", user_input_sha)
         )
+    except ManifestIntegrityError as exc:
+        _log_manifest_error(manifest_path, f"user_input_sha update skipped (fail-closed): {exc}")
     except Exception:
         pass
 

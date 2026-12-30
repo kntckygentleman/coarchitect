@@ -8,7 +8,13 @@ import os
 import sys
 from typing import Any, Callable
 
-from .audit_chain import append_locked_audit_entry, resolve_manifest_path, update_epistemic_manifest_atomic
+from .audit_chain import (
+    ManifestIntegrityError,
+    _log_manifest_error,
+    append_locked_audit_entry,
+    resolve_manifest_path,
+    update_epistemic_manifest_atomic,
+)
 from .constants import SECRET_FLAG_REDACT_RE, _extract_gate_id, now_local
 from .security_and_locks import _redact_command, git_head_short, normalize_hook_payload
 
@@ -126,9 +132,9 @@ def handle_user_prompt_submit(
     trimmed = raw_prompt.lstrip()
     prompt_sha = hashlib.sha256(trimmed.encode("utf-8")).hexdigest()[:16] if trimmed else "empty"
     sanitized = SECRET_FLAG_REDACT_RE.sub(r"\1[REDACTED]", raw_prompt)[:4000]
+    manifest_path = resolve_manifest_path(workspace_root)
+    ts_iso = now_local(tz_name).isoformat(timespec="seconds")
     try:
-        ts_iso = now_local(tz_name).isoformat(timespec="seconds")
-
         def _save_prompt(data: dict[str, Any]) -> None:
             data["last_user_input_sha256"] = prompt_sha
             data["updated_at"] = ts_iso
@@ -153,9 +159,11 @@ def handle_user_prompt_submit(
             c_entry["last_user_prompt_ts"] = ts_iso
             c_entry["updated_at"] = ts_iso
 
-        update_epistemic_manifest_atomic(resolve_manifest_path(workspace_root), _save_prompt)
-    except Exception:
-        pass
+        update_epistemic_manifest_atomic(manifest_path, _save_prompt)
+    except ManifestIntegrityError as exc:
+        _log_manifest_error(manifest_path, f"UserPromptSubmit skipped (fail-closed): {exc}", ts_iso=ts_iso)
+    except Exception as exc:
+        _log_manifest_error(manifest_path, f"UserPromptSubmit error: {exc}", ts_iso=ts_iso)
     return {}
 
 

@@ -214,8 +214,8 @@ def is_inbound_mail_connector_read(tool_name: str, args: dict[str, Any] | None =
 
 def check_manifest_integrity(manifest_path: str) -> tuple[dict[str, Any] | None, str]:
     """Load epistemic_manifest.json fail-closed; returns (None, taint_code) when missing or corrupt."""
-    if not manifest_path or not os.path.isfile(manifest_path):
-        return None, "MANIFEST_MISSING_FAIL_CLOSED"
+    if not manifest_path or os.path.islink(manifest_path) or not os.path.isfile(manifest_path):
+        return None, ("MANIFEST_CORRUPT_FAIL_CLOSED" if (manifest_path and os.path.islink(manifest_path)) else "MANIFEST_MISSING_FAIL_CLOSED")
     try:
         with open(manifest_path, "r", encoding="utf-8") as fh:
             raw = fh.read()

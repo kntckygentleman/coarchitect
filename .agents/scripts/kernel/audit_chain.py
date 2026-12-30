@@ -24,6 +24,10 @@ from .constants import (
 from .security_and_locks import file_sha256_and_size
 
 
+class ManifestIntegrityError(RuntimeError):
+    """Raised when epistemic_manifest.json is missing in an initialized workspace, unreadable, corrupt, or a symlink."""
+
+
 def resolve_manifest_path(workspace_root: str) -> str:
     override = os.environ.get("COARCHITECT_MANIFEST_PATH", "").strip()
     if override:
@@ -31,18 +35,38 @@ def resolve_manifest_path(workspace_root: str) -> str:
     return os.path.join(workspace_root, "state", "epistemic_manifest.json")
 
 
-def _quarantine_corrupt_manifest(manifest_path: str, raw: str, reason: str) -> None:
+def _log_manifest_error(manifest_path: str, reason: str, *, ts_iso: str | None = None) -> None:
     parent = os.path.dirname(manifest_path) or "."
+    stamp = ts_iso or now_local().isoformat(timespec="seconds")
     try:
-        with open(manifest_path + ".corrupt", "w", encoding="utf-8") as cf:
-            cf.write(raw)
+        os.makedirs(parent, exist_ok=True)
         with open(os.path.join(parent, "hook_errors.log"), "a", encoding="utf-8") as ef:
-            ef.write(f"[{now_local().isoformat(timespec='seconds')}] Corrupt manifest {manifest_path}: {reason}\n")
+            ef.write(f"[{stamp}] {reason}\n")
     except OSError:
         pass
 
 
+def _is_workspace_initialized(manifest_path: str) -> bool:
+    parent = os.path.dirname(os.path.abspath(manifest_path)) or "."
+    return (
+        os.path.exists(os.path.join(parent, "workspace_config.json"))
+        or os.path.exists(os.path.join(parent, "audit_log.jsonl"))
+    )
+
+
+def _quarantine_corrupt_manifest(manifest_path: str, raw: str, reason: str) -> None:
+    try:
+        with open(manifest_path + ".corrupt", "w", encoding="utf-8") as cf:
+            cf.write(raw)
+    except OSError:
+        pass
+    _log_manifest_error(manifest_path, f"Corrupt manifest {manifest_path}: {reason}")
+
+
 def _read_manifest_unlocked(manifest_path: str) -> dict[str, Any]:
+    if os.path.islink(manifest_path):
+        _log_manifest_error(manifest_path, f"Refusing symlink manifest {manifest_path}")
+        return {}
     if not os.path.isfile(manifest_path):
         return {}
     raw = ""
@@ -64,8 +88,53 @@ def _read_manifest_unlocked(manifest_path: str) -> dict[str, Any]:
     return data
 
 
-def _load_epistemic_manifest(manifest_path: str) -> dict[str, Any]:
+def _read_manifest_for_update_unlocked(
+    manifest_path: str, *, allow_create: bool, allow_reset: bool
+) -> dict[str, Any]:
+    if os.path.islink(manifest_path):
+        _log_manifest_error(manifest_path, f"Refusing symlink manifest {manifest_path}")
+        if not allow_reset:
+            raise ManifestIntegrityError(f"Manifest path is a symlink: {manifest_path}")
+        return {}
+    if not os.path.exists(manifest_path):
+        if _is_workspace_initialized(manifest_path) and not allow_create:
+            raise ManifestIntegrityError(f"Manifest missing in initialized workspace: {manifest_path}")
+        return {}
     if not os.path.isfile(manifest_path):
+        _log_manifest_error(manifest_path, f"Non-regular manifest path {manifest_path}")
+        raise ManifestIntegrityError(f"Manifest path is not a regular file: {manifest_path}")
+    try:
+        with open(manifest_path, "r", encoding="utf-8") as mf:
+            raw = mf.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        _log_manifest_error(manifest_path, f"Unreadable manifest {manifest_path}: {exc}")
+        if not allow_reset:
+            raise ManifestIntegrityError(f"Manifest unreadable: {exc}") from exc
+        return {}
+    if not raw.strip():
+        _quarantine_corrupt_manifest(manifest_path, raw, "empty manifest")
+        if not allow_reset:
+            raise ManifestIntegrityError(f"Manifest is empty: {manifest_path}")
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        _quarantine_corrupt_manifest(manifest_path, raw, f"JSONDecodeError: {exc}")
+        if not allow_reset:
+            raise ManifestIntegrityError(f"Invalid JSON in manifest: {exc}") from exc
+        return {}
+    if not isinstance(data, dict):
+        _quarantine_corrupt_manifest(manifest_path, raw, f"expected JSON object, got {type(data).__name__}")
+        if not allow_reset:
+            raise ManifestIntegrityError(f"Manifest root must be a JSON object, got {type(data).__name__}")
+        return {}
+    return data
+
+
+def _load_epistemic_manifest(manifest_path: str) -> dict[str, Any]:
+    if os.path.islink(manifest_path) or not os.path.isfile(manifest_path):
+        if os.path.islink(manifest_path):
+            _log_manifest_error(manifest_path, f"Refusing symlink manifest {manifest_path}")
         return {}
     parent = os.path.dirname(manifest_path) or "."
     lock_path = manifest_path + ".lock"
@@ -82,6 +151,8 @@ def _load_epistemic_manifest(manifest_path: str) -> dict[str, Any]:
 def update_epistemic_manifest_atomic(
     manifest_path: str,
     mutator: Callable[[dict[str, Any]], Any],
+    allow_create: bool = False,
+    allow_reset: bool = False,
 ) -> Any:
     """Read-modify-write epistemic_manifest.json under an exclusive lock using fsync + os.replace."""
     parent = os.path.dirname(manifest_path) or "."
@@ -90,13 +161,22 @@ def update_epistemic_manifest_atomic(
     tmp_path = f"{manifest_path}.tmp.{os.getpid()}"
     with open(lock_path, "a+", encoding="utf-8") as lf:
         with exclusive_file_lock(lf):
-            data = _read_manifest_unlocked(manifest_path)
+            data = _read_manifest_for_update_unlocked(
+                manifest_path, allow_create=allow_create, allow_reset=allow_reset
+            )
             result = mutator(data)
-            with open(tmp_path, "w", encoding="utf-8") as tf:
-                tf.write(json.dumps(data, indent=2) + "\n")
-                tf.flush()
-                os.fsync(tf.fileno())
-            os.replace(tmp_path, manifest_path)
+            try:
+                with open(tmp_path, "w", encoding="utf-8") as tf:
+                    tf.write(json.dumps(data, indent=2) + "\n")
+                    tf.flush()
+                    os.fsync(tf.fileno())
+                os.replace(tmp_path, manifest_path)
+            finally:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
             return result
 
 
@@ -670,14 +750,10 @@ def _update_epistemic_manifest(
             data["updated_at"] = ts_iso
 
         update_epistemic_manifest_atomic(manifest_path, _apply_update)
+    except ManifestIntegrityError as exc:
+        _log_manifest_error(manifest_path, f"manifest update skipped (fail-closed): {exc}", ts_iso=ts_iso)
     except Exception as exc:
-        try:
-            err_p = os.path.join(os.path.dirname(manifest_path), "hook_errors.log")
-            os.makedirs(os.path.dirname(err_p), exist_ok=True)
-            with open(err_p, "a", encoding="utf-8") as ef:
-                ef.write(f"[{ts_iso}] manifest update error: {exc}\n")
-        except OSError:
-            pass
+        _log_manifest_error(manifest_path, f"manifest update error: {exc}", ts_iso=ts_iso)
 
 
 def _sync_child_taint_if_changed(

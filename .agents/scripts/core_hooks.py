@@ -17,7 +17,7 @@ if _CORE_SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _CORE_SCRIPTS_DIR)
 
 from kernel.audit_chain import (  # noqa: E402, F401
-    _atomic_stamp_state_cache_date, _load_epistemic_manifest, _pop_pre_hash,
+    ManifestIntegrityError, _atomic_stamp_state_cache_date, _load_epistemic_manifest, _pop_pre_hash,
     _quarantine_corrupt_tail, _read_and_heal_tail_hash, _read_tail_hash_from_file,
     _record_pre_hash, _update_epistemic_manifest, append_locked_audit_entry, compute_entry_hash,
     prune_inactive_conv_reads, prune_staged_replies, resolve_manifest_path, update_epistemic_manifest_atomic,
